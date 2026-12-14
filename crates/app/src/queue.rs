@@ -7,6 +7,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
@@ -61,7 +62,7 @@ fn row(cells: [String; 6]) -> Div {
         .child(div().flex_1().child(players))
         .child(div().w(px(70.)).child(station))
         .child(div().w(px(100.)).child(status))
-        .child(div().w(px(90.)).child(starts))
+        .child(div().w(px(130.)).child(starts))
 }
 
 #[derive(PartialEq)]
@@ -69,6 +70,8 @@ enum Form {
     None,
     Stream,
     CustomSet,
+    /// Picking one of the tournament's sets
+    Sets,
 }
 
 pub struct QueueView {
@@ -81,6 +84,10 @@ pub struct QueueView {
     tab: usize,
     selected: Option<String>,
     form: Form,
+    /// The tournament's sets to add one from (None while they load), and why there are none
+    sets: Option<Vec<Value>>,
+    sets_error: String,
+    filter: Entity<InputState>,
 }
 
 impl QueueView {
@@ -110,6 +117,9 @@ impl QueueView {
             tab: 0,
             selected: None,
             form: Form::None,
+            sets: None,
+            sets_error: String::new(),
+            filter: ui::text("Filter", window, cx, |_: &mut Self, _, _, cx| cx.notify()),
         }
     }
 
@@ -124,6 +134,90 @@ impl QueueView {
     fn show(&mut self, form: Form, cx: &mut Context<Self>) {
         self.form = form;
         cx.notify();
+    }
+
+    /// The tournament's sets came in (or couldn't be had), for the set picker.
+    pub fn sets_loaded(&mut self, data: &Value, cx: &mut Context<Self>) {
+        if self.form == Form::Sets {
+            self.sets = Some(data["sets"].items().into_iter().filter(|s| !s["id"].is_null()).cloned().collect());
+            self.sets_error = if data["error"].truthy() {
+                "Couldn't load the sets".into()
+            } else {
+                String::new()
+            };
+            cx.notify();
+        }
+    }
+
+    /// The tournament's sets, to add one to the stream's queue.
+    fn set_picker(&self, name: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let query = self.filter.read(cx).value().to_lowercase();
+        let cells = |s: &Value| {
+            let text = |k: &str| Some(py_str(&s[k])).filter(|t| s[k].truthy() && t != "None").unwrap_or_default();
+            let player = |k: &str| Some(text(k)).filter(|n| !n.is_empty()).unwrap_or("TBD".into());
+            [
+                text("tournament_phase"),
+                text("round_name"),
+                format!("{} vs {}", player("p1_name"), player("p2_name")),
+                text("stream"),
+            ]
+        };
+        let line = |[phase, round, players, stream]: [String; 4]| {
+            h_flex()
+                .px_2()
+                .py_1()
+                .gap_3()
+                .text_sm()
+                .child(div().w(px(200.)).child(phase))
+                .child(div().w(px(220.)).child(round))
+                .child(div().flex_1().child(players))
+                .child(div().w(px(140.)).child(stream))
+        };
+        let listed: Vec<&Value> = self
+            .sets
+            .iter()
+            .flatten()
+            .filter(|s| cells(s).iter().any(|c| c.to_lowercase().contains(&query)))
+            .collect();
+        let status = match (&self.sets, self.hub.manager.as_ref().is_some_and(|m| m.provider().is_some())) {
+            (_, false) => "No tournament loaded".to_string(),
+            (None, _) => "Loading sets...".into(),
+            (Some(_), _) if !self.sets_error.is_empty() => self.sets_error.clone(),
+            (Some(_), _) => format!("{} sets", listed.len()),
+        };
+        let rows = listed.into_iter().enumerate().map(|(i, s)| {
+            let (name, id) = (name.clone(), s["id"].clone());
+            line(cells(s))
+                .id(("pick-set", i))
+                .hover(|r| r.bg(theme.muted))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    // Its players and state come with the queue's next update
+                    edit(&v.hub, |q| drop(q.add_startgg_set(&name, &id, None, None)));
+                    v.hub.refresh_queue();
+                    v.show(Form::None, cx);
+                }))
+        });
+        ui::card("Add a set", &status, cx)
+            .p_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.filter).small()))
+                    .child(
+                        Button::new("q-sets-cancel")
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|v, _, _, cx| v.show(Form::None, cx))),
+                    ),
+            )
+            .child(
+                line(["Phase", "Match", "Players", "Stream"].map(String::from))
+                    .bg(theme.muted)
+                    .text_color(theme.muted_foreground)
+                    .font_weight(FontWeight::BOLD),
+            )
+            .child(v_flex().id("q-sets").max_h(px(300.)).overflow_y_scrollbar().children(rows))
     }
 
     /// The row asking for a stream's name or a custom set, under the top bar.
@@ -185,7 +279,7 @@ impl QueueView {
             let (n, key) = (name.clone(), key.clone());
             self.act(id, "", move |h, _| edit(h, |q| f(q, &n, &key))).disabled(none)
         };
-        let rows = entries.iter().zip(etas).enumerate().map(|(j, (e, (_, minutes)))| {
+        let rows = entries.iter().zip(etas).enumerate().map(|(j, (e, (eta, minutes)))| {
             let on = current.as_ref().is_some_and(|c| lightspeed_logic::queue::set_key(c) == e.key);
             let set = &e.set;
             let round: Vec<String> = ["phase", "match"].iter().map(|k| py_str(set[*k].or(&"".into()))).collect();
@@ -197,11 +291,6 @@ impl QueueView {
                 _ => "",
             };
             let station = Some(py_str(&set["station"])).filter(|s| !["None", "-1", ""].contains(&s.as_str()));
-            let starts = match minutes {
-                Some(0) => "Now".into(),
-                Some(m) => format!("~{m} min"),
-                None => String::new(),
-            };
             let key = e.key.clone();
             row([
                 (j + 1).to_string(),
@@ -209,7 +298,7 @@ impl QueueView {
                 title(set),
                 station.unwrap_or_default(),
                 status.into(),
-                starts,
+                lightspeed_logic::queue::eta_text(eta, minutes),
             ])
             .id(("set", j))
             .hover(|s| s.bg(theme.muted))
@@ -288,6 +377,19 @@ impl QueueView {
                     .child(on_picked("q-down", |q, n, k| q.move_by(n, k, 1)).icon(ui::icon("arrow_down")))
                     .child(on_picked("q-remove", |q, n, k| q.remove(n, k)).label("Remove"))
                     .child(div().flex_1())
+                    .child(
+                        Button::new("q-add-set")
+                            .small()
+                            .label("Add set…")
+                            .tooltip("One of the tournament's sets")
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.sets = None;
+                                if let Some(m) = &v.hub.manager {
+                                    m.load_sets(false);
+                                }
+                                v.show(Form::Sets, cx);
+                            })),
+                    )
                     .child(
                         Button::new("q-custom")
                             .small()
@@ -404,7 +506,11 @@ impl Render for QueueView {
                         })),
                 )
             })
-            .when(self.form != Form::None, |c| c.child(self.form(current, cx)))
+            .map(|c| match self.form {
+                Form::None => c,
+                Form::Sets => c.child(self.set_picker(current, cx)),
+                _ => c.child(self.form(current, cx)),
+            })
             .when(streams.is_empty(), |c| {
                 c.child(
                     div().py_20().flex().justify_center().child(

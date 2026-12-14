@@ -194,6 +194,11 @@ impl MainView {
 
     fn event(&mut self, e: Event, cx: &mut Context<Self>) {
         self.hub.tournament_event(&e);
+        if let Event::SetsData(data) = &e
+            && data["totalPages"] == 0
+        {
+            self.queue.update(cx, |q, cx| q.sets_loaded(data, cx));
+        }
         match e {
             Event::TournamentData(data) => {
                 self.tournament = data.get("tournamentName").map(py_str).unwrap_or_default();
