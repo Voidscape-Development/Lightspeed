@@ -440,6 +440,10 @@ mod tests {
         // Debounced: several sets, one save
         sm.set("a", 1);
         sm.set("b", 2);
+        let t = std::time::Instant::now();
+        while rx.is_empty() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(SAVE_DEBOUNCE);
+        }
         std::thread::sleep(SAVE_DEBOUNCE * 4);
         let StateEvent::Update(update) = rx.try_recv().unwrap() else {
             panic!()
