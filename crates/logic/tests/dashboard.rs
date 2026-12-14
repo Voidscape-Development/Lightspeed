@@ -118,7 +118,7 @@ fn pin_and_controls() {
     assert_eq!(d("GET", "bracket/options", json!({}), t).0["loaded"], false);
     assert_eq!(d("POST", "bracket/channels/nope", json!({}), t).1, 404);
     assert_eq!(d("POST", "display/groups", json!({"name": "Overlay"}), t).0, "OK");
-    assert_eq!(d("POST", "player-list/options", json!({}), t), (json!("NO_PLAYER_LIST"), 404));
+    assert_eq!(d("POST", "player-list/options", json!({}), t).0, "OK");
 
     // Reporting needs a start.gg event
     assert_eq!(d("GET", "reporting/sets", json!({}), t).0["error"], "NO_TOURNAMENT");

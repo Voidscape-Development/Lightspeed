@@ -1,6 +1,7 @@
 //! The main window: the tournament and game bar, the scoreboards, and the ruleset.
 
 use crate::bracket::BracketView;
+use crate::lists::{InfoView, PlayerListView};
 use crate::panels::{BattleView, CommsView, DisplayView};
 use crate::queue::QueueView;
 use crate::ruleset::RulesetView;
@@ -39,7 +40,9 @@ pub struct MainView {
     display: Entity<DisplayView>,
     queue: Entity<QueueView>,
     bracket: Entity<BracketView>,
-    /// Scoreboards, Team Battle, Commentary, Stream Queue or Bracket on the left; Ruleset or Display on the right
+    list: Entity<PlayerListView>,
+    info: Entity<InfoView>,
+    /// Scoreboards, Team Battle, Commentary, Stream Queue, Bracket, Player List or Tournament Info on the left; Ruleset or Display on the right
     section: [usize; 2],
     tournament: String,
     status: String,
@@ -128,6 +131,8 @@ impl MainView {
         let display = cx.new(|cx| DisplayView::new(hub.clone(), &rev, cx));
         let queue = cx.new(|cx| QueueView::new(hub.clone(), &rev, window, cx));
         let bracket = cx.new(|cx| BracketView::new(hub.clone(), manager.clone(), &rev, window, cx));
+        let list = cx.new(|cx| PlayerListView::new(hub.clone(), rev.clone(), cx));
+        let info = cx.new(|cx| InfoView::new(hub.clone(), &rev, window, cx));
         let address = format!("http://{}:{port}", lightspeed_server::local_ip());
         Self {
             hub,
@@ -144,6 +149,8 @@ impl MainView {
             display,
             queue,
             bracket,
+            list,
+            info,
             section: [0, 0],
             tournament: String::new(),
             status: String::new(),
@@ -153,7 +160,7 @@ impl MainView {
     }
 
     fn event(&mut self, e: Event, cx: &mut Context<Self>) {
-        self.hub.bracket_event(&e);
+        self.hub.tournament_event(&e);
         match e {
             Event::TournamentData(data) => {
                 self.tournament = data.get("tournamentName").map(py_str).unwrap_or_default();
@@ -357,7 +364,19 @@ impl Render for MainView {
                             .min_w_0()
                             .h_full()
                             .overflow_y_scrollbar()
-                            .child(self.sections(0, &["Scoreboards", "Team Battle", "Commentary", "Stream Queue", "Bracket"], cx))
+                            .child(self.sections(
+                                0,
+                                &[
+                                    "Scoreboards",
+                                    "Team Battle",
+                                    "Commentary",
+                                    "Stream Queue",
+                                    "Bracket",
+                                    "Player List",
+                                    "Tournament Info",
+                                ],
+                                cx,
+                            ))
                             .map(|left| match self.section[0] {
                                 0 => left
                                     .child(self.tabs(cx))
@@ -366,7 +385,9 @@ impl Render for MainView {
                                 1 => left.child(self.battle.clone()),
                                 2 => left.child(self.comms.clone()),
                                 3 => left.child(self.queue.clone()),
-                                _ => left.child(self.bracket.clone()),
+                                4 => left.child(self.bracket.clone()),
+                                5 => left.child(self.list.clone()),
+                                _ => left.child(self.info.clone()),
                             }),
                     )
                     .child(

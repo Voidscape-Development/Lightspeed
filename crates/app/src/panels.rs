@@ -22,7 +22,7 @@ const MODES: [(&str, Mode, bool); 4] = [
 ];
 
 /// Keeps one player card per seat.
-fn cards(
+pub fn cards(
     cards: &mut Vec<Entity<PlayerCard>>,
     n: usize,
     seat: impl Fn(usize) -> Seat,

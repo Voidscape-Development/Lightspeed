@@ -65,6 +65,8 @@ pub struct Hub {
     /// The web reporting pages' sets, results and log
     pub reporting: crate::reporting::Reporting,
     pins: dashboard::Pins,
+    pub info: Mutex<crate::info::TournamentInfo>,
+    pub players: Mutex<crate::player_list::PlayerList>,
     /// Tells the web clients what's shown, after a display change
     pub on_display: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
     /// Opens the window's set list for a scoreboard (open_sets)
@@ -132,6 +134,8 @@ impl Hub {
             reporter,
             reporting,
             pins: Default::default(),
+            info: Mutex::new(crate::info::TournamentInfo::new(ctx.clone())),
+            players: Mutex::new(crate::player_list::PlayerList::new(ctx.clone(), manager.clone())),
             ctx,
             manager,
         });
@@ -139,6 +143,43 @@ impl Hub {
         hub.export_rosters();
         hub.export_brackets();
         hub
+    }
+
+    /// Follows the tournament manager's events.
+    pub fn tournament_event(&self, e: &lightspeed_tournament::Event) {
+        if let lightspeed_tournament::Event::TournamentData(data) = e {
+            self.info.lock().update(data);
+        }
+        self.bracket_event(e);
+    }
+
+    /// Fills the player list from the event's standings, as many as it has slots. False without a tournament.
+    pub fn load_standings(&self) -> bool {
+        let Some(m) = self.manager.as_ref().filter(|m| m.provider().is_some()) else {
+            return false;
+        };
+        let count = self.players.lock().slots.len();
+        self.players.lock().loading = Some((0, count));
+        let (a, b) = (self.me.clone(), self.me.clone());
+        let progress = move |done, total| {
+            if let Some(h) = a.upgrade() {
+                h.players.lock().loading = Some((done, total));
+            }
+        };
+        m.get_standings(count as u64, progress, move |data| {
+            if let Some(h) = b.upgrade() {
+                let mut l = h.players.lock();
+                l.loading = None;
+                l.load_standings(&data.unwrap_or_default());
+            }
+        });
+        true
+    }
+
+    /// The player list's results as text.
+    pub fn results_text(&self, options: &Map<String, Value>, link: &str) -> String {
+        let data: Value = serde_json::from_slice(&self.ctx.state.program_state_json()).unwrap_or_default();
+        crate::alt_text::generate(&data["state"], options, link)
     }
 
     /// Runs a display change, then exports what's shown and tells the clients.

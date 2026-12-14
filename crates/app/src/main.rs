@@ -2,6 +2,7 @@
 
 mod bracket;
 mod games;
+mod lists;
 mod main_view;
 mod panels;
 mod queue;

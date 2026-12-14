@@ -3,6 +3,7 @@
 //! stations have their own PIN and X-Station-Token.
 
 use super::Hub;
+use crate::alt_text;
 use crate::battle::Mode;
 use crate::reporting::{self, DASHBOARD, PinAttempts, Res, STATION, fail, token_valid};
 use lightspeed_core::json::{ValueExt, py_str};
@@ -313,9 +314,103 @@ impl Hub {
                 None
             }),
             ("POST", ["stream-queue", "streams", name, action]) => self.stream_edit(name, action, b),
-            // Not ported yet: HyperDrive answers the same without these widgets
-            (_, ["tournament-info", ..]) => status("NO_TOURNAMENT_INFO", 404),
-            (_, ["player-list", ..]) => status("NO_PLAYER_LIST", 404),
+            // Tournament info
+            ("POST", ["tournament-info"]) => {
+                let mut info = self.info.lock();
+                b.as_object().into_iter().flatten().for_each(|(k, v)| {
+                    info.set(k, v);
+                });
+                ok()
+            }
+            ("POST", ["tournament-info", action]) => match (*action, &self.manager, &provider) {
+                ("load", Some(m), Some(_)) => {
+                    m.get_tournament_data(false);
+                    ok()
+                }
+                ("clear", ..) => {
+                    self.info.lock().clear();
+                    ok()
+                }
+                ("download-icon", _, Some(p)) => match p.get_icon_url().map(|url| crate::info::download_logo(&self.ctx, &url)) {
+                    Some(Ok(())) => ok(),
+                    _ => status("NO_ICON", 502),
+                },
+                ("default-icon", ..) => match crate::info::default_logo(&self.ctx) {
+                    Ok(()) => ok(),
+                    Err(_) => status("NO_ICON", 500),
+                },
+                ("load" | "download-icon", ..) => status("NO_TOURNAMENT", 409),
+                _ => status("UNKNOWN_ACTION", 400),
+            },
+            // Player list
+            ("GET", ["player-list", "options"]) => {
+                let l = self.players.lock();
+                json!({"slots": l.slots.len(), "playersPerSlot": l.players, "charactersPerPlayer": l.characters, "showScores": l.show_scores}).into()
+            }
+            ("POST", ["player-list", "options"]) => {
+                let mut l = self.players.lock();
+                if let Some(n) = number(&b["slots"]) {
+                    l.set_slots(n.max(0) as usize);
+                }
+                if let Some(n) = number(&b["playersPerSlot"]) {
+                    l.set_players(n.max(0) as usize);
+                }
+                if let Some(n) = number(&b["charactersPerPlayer"]) {
+                    l.set_characters(n.max(0) as usize);
+                }
+                if b.get("showScores").is_some() {
+                    l.show_scores = b["showScores"].truthy();
+                }
+                ok()
+            }
+            ("POST", ["player-list", "load-standings"]) if self.load_standings() => ok(),
+            ("POST", ["player-list", "load-standings"]) => status("NO_TOURNAMENT", 409),
+            ("POST", ["player-list", "slots", n, rest @ ..]) => {
+                let mut l = self.players.lock();
+                let Some(s) = number(&json!(n))
+                    .filter(|n| *n >= 1 && *n as usize <= l.slots.len())
+                    .map(|n| n as usize - 1)
+                else {
+                    return status("NO_SLOT", 404);
+                };
+                match rest {
+                    [] => l.set_slot(s, b.get("name").map(|n| py_str(n).replace("None", "")), number(&b["score"])),
+                    ["players", p] => match number(&json!(p)).filter(|p| *p >= 1 && *p as usize <= l.slots[s].players.len()) {
+                        Some(p) => l.set_player_data(s, p as usize - 1, b),
+                        None => return status("NO_PLAYER", 404),
+                    },
+                    _ => return status("Not Found", 404),
+                }
+                ok()
+            }
+            ("GET", ["player-list", "results"]) => {
+                let mut options = alt_text::load_options(&self.ctx.settings);
+                if let Some(mode) = c
+                    .query
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .filter(|m| ["simple", "template"].contains(m))
+                {
+                    options.insert("mode".into(), mode.into());
+                }
+                let link = self.ctx.settings.get_str("TOURNAMENT_URL").unwrap_or_default();
+                json!({"text": self.results_text(&options, &link), "options": options}).into()
+            }
+            ("POST", ["player-list", "results"]) => {
+                let mut options = alt_text::load_options(&self.ctx.settings);
+                if b["resetTemplates"].truthy() {
+                    for (part, text) in alt_text::default_templates() {
+                        options.insert(format!("template_{part}"), text.into());
+                    }
+                }
+                for (k, v) in b["options"].as_object().into_iter().flatten() {
+                    if options.contains_key(k) || k.starts_with("template_") || k.starts_with("show_") {
+                        options.insert(k.clone(), v.clone());
+                    }
+                }
+                self.ctx.settings.set(alt_text::OPTIONS_KEY, options.into());
+                ok()
+            }
             // Commentary
             ("GET", ["commentary", "options"]) => {
                 let c = self.comms.lock();

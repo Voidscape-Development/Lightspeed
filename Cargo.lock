@@ -4033,7 +4033,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "hmac",
+ "image",
  "indexmap",
+ "jiff 0.2.46",
  "lightspeed-core",
  "lightspeed-db",
  "lightspeed-games",

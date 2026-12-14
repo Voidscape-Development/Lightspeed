@@ -208,31 +208,19 @@ impl Scoreboard {
         if clear {
             self.clear_player(t, p, no_mains);
         }
-        let mut data = data.as_object().cloned().unwrap_or_default();
-        if !from_db {
-            let tag = make_tag(
-                data.get("prefix").and_then(Value::as_str),
-                data.get("gamerTag").and_then(Value::as_str),
-            );
-            if let Some(saved) = self.ctx.db.get(&tag) {
-                self.set_player_data(t, p, &saved.clone().into(), true, false, no_mains);
-                if self.ctx.settings.get_bool("general.disable_overwrite") {
-                    data.extend(saved);
-                }
-            }
-        }
-        if let Some(m) = &self.manager {
-            m.enrich_player(&mut data, true);
-        }
-        let d = Value::Object(data);
-        fill_player(&mut self.teams[t].players[p], &d);
+        let d = apply_player_data(
+            &self.ctx,
+            self.manager.as_ref(),
+            &mut self.teams[t].players[p],
+            data,
+            from_db,
+            no_mains,
+            true,
+        );
         for key in ["wins", "losses", "winPercentage"] {
             if !d[key].is_null() {
                 self.set(&self.player_key(t, p, key), d[key].clone());
             }
-        }
-        if d["mains"].truthy() && !no_mains {
-            self.apply_mains(t, p, &d["mains"]);
         }
         self.export_player(t, p);
         self.export_team(t);
@@ -662,6 +650,41 @@ pub fn merge_mains(ctx: &AppContext, picks: &mut [Pick], mains: &Value) {
     for (i, slot) in picks.iter_mut().enumerate() {
         *slot = unique.get(i).cloned().unwrap_or_default();
     }
+}
+
+/// Fills a player like ScoreboardPlayerWidget.SetData (without clearing): the database's entry for their
+/// tag, then the provider's details and `data`. Returns the data used.
+pub fn apply_player_data(
+    ctx: &AppContext,
+    manager: Option<&Arc<Manager>>,
+    pl: &mut Player,
+    data: &Value,
+    from_db: bool,
+    no_mains: bool,
+    blocking: bool,
+) -> Value {
+    let mut data = data.as_object().cloned().unwrap_or_default();
+    if !from_db {
+        let tag = make_tag(
+            data.get("prefix").and_then(Value::as_str),
+            data.get("gamerTag").and_then(Value::as_str),
+        );
+        if let Some(saved) = ctx.db.get(&tag) {
+            apply_player_data(ctx, manager, pl, &saved.clone().into(), true, no_mains, blocking);
+            if ctx.settings.get_bool("general.disable_overwrite") {
+                data.extend(saved);
+            }
+        }
+    }
+    if let Some(m) = manager {
+        m.enrich_player(&mut data, blocking);
+    }
+    let d = Value::Object(data);
+    fill_player(pl, &d);
+    if d["mains"].truthy() && !no_mains {
+        merge_mains(ctx, &mut pl.picks, &d["mains"]);
+    }
+    d
 }
 
 /// Fills a player's fields from a set's, the database's or a page's data.

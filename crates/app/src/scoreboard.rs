@@ -36,6 +36,7 @@ pub enum Seat {
     Board(i64, usize, usize),
     Battle(usize, usize),
     Comm(usize),
+    List(usize, usize),
 }
 
 impl Seat {
@@ -47,6 +48,7 @@ impl Seat {
                 .flatten(),
             Seat::Battle(t, p) => hub.battle.lock().teams[t].players.get(p).map(|x| x.info.clone()),
             Seat::Comm(i) => hub.comms.lock().players.get(i).cloned(),
+            Seat::List(s, p) => hub.players.lock().slots.get(s).and_then(|x| x.players.get(p)).cloned(),
         }
     }
 
@@ -55,6 +57,7 @@ impl Seat {
             Seat::Board(n, t, p) => edit(hub, n, |b| b.sb.edit(t, p, f)),
             Seat::Battle(t, p) => hub.battle.lock().edit((t, p), f),
             Seat::Comm(i) => hub.comms.lock().edit(i, f),
+            Seat::List(s, p) => hub.players.lock().edit(s, p, f),
         }
     }
 
@@ -63,6 +66,7 @@ impl Seat {
             Seat::Board(n, t, p) => edit(hub, n, |b| b.sb.clear_player(t, p, false)),
             Seat::Battle(t, p) => hub.battle.lock().clear_player((t, p)),
             Seat::Comm(i) => hub.comms.lock().set_data(i, &Value::Null, true, true, false),
+            Seat::List(s, p) => hub.players.lock().clear_player(s, p),
         }
     }
 }
