@@ -3,6 +3,7 @@
 use crate::ui::{self, Picker};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::Select;
@@ -10,8 +11,10 @@ use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightspeed_logic::hub::{Board, Hub};
+use lightspeed_logic::media;
 use lightspeed_logic::scoreboard::{Pick, Player, save_player};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Bumped when the program state changes, so every panel redraws from the model.
@@ -93,6 +96,9 @@ pub struct PlayerCard {
     states_of: String,
     slots: Vec<(Picker, Picker, String)>,
     game: String,
+    /// Whether the player's files are shown, and what went wrong changing them
+    media: bool,
+    note: String,
 }
 
 impl PlayerCard {
@@ -151,6 +157,8 @@ impl PlayerCard {
             states_of: String::new(),
             slots: vec![],
             game: String::new(),
+            media: false,
+            note: String::new(),
         }
     }
 
@@ -271,6 +279,17 @@ impl Render for PlayerCard {
                             }),
                     )
                     .child(
+                        Button::new("media")
+                            .small()
+                            .flex_1()
+                            .icon(ui::icon("person"))
+                            .label("Media…")
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.media = !v.media;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Button::new("clear")
                             .small()
                             .flex_1()
@@ -279,6 +298,141 @@ impl Render for PlayerCard {
                             .on_click(move |_, _, _| seat.clear(&clear)),
                     ),
             )
+            .when(self.media, |card| card.child(self.media(&player, cx)))
+    }
+}
+
+impl PlayerCard {
+    /// Asks for files, then does `f` with them and says what went wrong.
+    fn with_files(&self, multiple: bool, cx: &mut Context<Self>, f: impl FnOnce(&Path, Vec<PathBuf>) -> Result<(), String> + 'static) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let _ = this.update(cx, |v, cx| v.changed(f(&media::root(&v.hub.ctx), paths), cx));
+        })
+        .detach();
+    }
+
+    /// The layouts get the files as they are now.
+    fn changed(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        self.note = result.err().unwrap_or_default();
+        media::refresh(&self.hub.ctx, false);
+        cx.notify();
+    }
+
+    /// The player's files in user_data: their avatar, their sponsor's logo and their custom data.
+    fn media(&self, player: &Player, cx: &mut Context<Self>) -> Div {
+        let frame = ui::group("MEDIA", cx);
+        let (team, name) = (player.team.clone(), player.name.clone());
+        if name.is_empty() {
+            return frame.child(Label::new("Type a tag first.").text_sm());
+        }
+        let root = media::root(&self.hub.ctx);
+        let muted = cx.theme().muted_foreground;
+        let short = |path: &str| path.trim_start_matches("./user_data/").to_string();
+        let line = |title: &'static str, text: String| {
+            h_flex()
+                .gap_2()
+                .child(ui::caption(title).w(px(72.)))
+                .child(div().flex_1().min_w_0().text_sm().truncate().text_color(muted).child(text))
+        };
+        let remove = |id: ElementId, path: String, cx: &mut Context<Self>| {
+            Button::new(id)
+                .xsmall()
+                .icon(ui::icon("cancel"))
+                .tooltip("Remove")
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    let file = media::on_disk(&media::root(&v.hub.ctx), &path);
+                    v.changed(std::fs::remove_file(file).map_err(|e| e.to_string()), cx)
+                }))
+        };
+        let avatar = media::find_avatar(&root, &team, &name);
+        let save_as = media::new_avatar_path(&root, &team, &name);
+        let logo = media::sponsor_paths(&team).remove(0);
+        let has_logo = media::on_disk(&root, &logo).is_file();
+        let folder = media::custom_folder(&root, &name, &team);
+        let files = media::custom_files(&root, &folder);
+        let (to, sponsor, into) = (save_as.clone(), logo.clone(), folder.clone());
+        frame
+            .child(
+                line(
+                    "AVATAR",
+                    avatar
+                        .as_deref()
+                        .map_or(format!("None. Saved as {}", short(&save_as)), |a| format!("From {}", short(a))),
+                )
+                .child(
+                    Button::new("avatar")
+                        .small()
+                        .label("Choose image…")
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            let to = to.clone();
+                            v.with_files(false, cx, move |root, paths| media::save_png(root, &paths[0], &to))
+                        })),
+                )
+                .children(avatar.map(|a| remove("avatar-x".into(), a, cx))),
+            )
+            .when(!team.is_empty(), |c| {
+                let text = if has_logo {
+                    format!("From {}", short(&logo))
+                } else {
+                    format!("No logo for {team}.")
+                };
+                c.child(
+                    line("SPONSOR", text)
+                        .child(
+                            Button::new("logo")
+                                .small()
+                                .label(format!("Set the logo of {team}…"))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    let to = sponsor.clone();
+                                    v.with_files(false, cx, move |root, paths| media::save_png(root, &paths[0], &to))
+                                })),
+                        )
+                        .when(has_logo, |l| l.child(remove("logo-x".into(), logo.clone(), cx))),
+                )
+            })
+            .child(
+                line(
+                    "CUSTOM",
+                    format!(
+                        "{} file{} in {}",
+                        files.len(),
+                        if files.len() == 1 { "" } else { "s" },
+                        short(&folder)
+                    ),
+                )
+                .child(
+                    Button::new("files")
+                        .small()
+                        .label("Add files…")
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            let into = into.clone();
+                            v.with_files(true, cx, move |root, paths| {
+                                let folder = media::on_disk(root, &into);
+                                std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                                paths.iter().filter_map(|p| Some((p, p.file_name()?))).try_for_each(|(from, file)| {
+                                    std::fs::copy(from, folder.join(file)).map(|_| ()).map_err(|e| e.to_string())
+                                })
+                            })
+                        })),
+                ),
+            )
+            .children(files.into_iter().enumerate().map(|(i, file)| {
+                h_flex()
+                    .gap_2()
+                    .pl(px(80.))
+                    .child(div().flex_1().text_sm().truncate().child(file.clone()))
+                    .child(remove(("file-x", i).into(), format!("{folder}/{file}"), cx))
+            }))
+            .when(!self.note.is_empty(), |c| {
+                c.child(Label::new(self.note.clone()).text_sm().text_color(cx.theme().danger))
+            })
     }
 }
 
@@ -331,7 +485,7 @@ pub struct ScoreboardView {
     phase: Entity<InputState>,
     round: Entity<InputState>,
     team_names: [Entity<InputState>; 2],
-    colors: [Entity<InputState>; 2],
+    colors: [Entity<ColorPickerState>; 2],
     cards: [Vec<Entity<PlayerCard>>; 2],
     games: Entity<crate::games::GamesView>,
     /// Whether the set's games are shown
@@ -353,10 +507,8 @@ impl ScoreboardView {
             })
         });
         let colors = [0, 1].map(|t| {
-            ui::text("#rrggbb", window, cx, move |this: &mut Self, v, _, _| {
-                if v.len() == 7 && v.starts_with('#') {
-                    edit(&this.hub, this.n, |b| b.sb.set_team_color(t, &Value::from(v), false));
-                }
+            ui::color(window, cx, move |this: &mut Self, v, _| {
+                edit(&this.hub, this.n, |b| b.sb.set_team_color(t, &Value::from(v), false))
             })
         });
         let games = cx.new(|cx| crate::games::GamesView::new(hub.clone(), n, &rev, window, cx));
@@ -392,8 +544,6 @@ impl ScoreboardView {
     fn team(&self, t: usize, team: &lightspeed_logic::scoreboard::Team, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = self.hub.clone();
         let n = self.n;
-        // HyperDrive's default team colors
-        let color = rgb(crate::theme::hex(&team.color).unwrap_or([0xfe3636, 0x2e89ff][t]));
         v_flex()
             .flex_1()
             .min_w_0()
@@ -401,9 +551,8 @@ impl ScoreboardView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().size_7().flex_none().rounded(cx.theme().radius).bg(color))
+                    .child(ColorPicker::new(&self.colors[t]).small())
                     .child(div().flex_1().child(Input::new(&self.team_names[t]).small()))
-                    .child(div().w(px(84.)).child(Input::new(&self.colors[t]).small()))
                     .child(
                         Checkbox::new(("losers", t))
                             .label("LOSERS")
@@ -503,7 +652,7 @@ impl Render for ScoreboardView {
         ui::sync(&self.round, &round, window, cx);
         for t in 0..2 {
             ui::sync(&self.team_names[t], &teams[t].name, window, cx);
-            ui::sync(&self.colors[t], &teams[t].color, window, cx);
+            ui::sync_color(&self.colors[t], &teams[t].color, ui::TEAM_COLORS[t], window, cx);
             let count = teams[t].players.len();
             self.cards[t].truncate(count);
             while self.cards[t].len() < count {

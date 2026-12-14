@@ -1,5 +1,6 @@
 //! Small helpers over gpui-component: inputs and selects kept in step with the model.
 
+use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::link::Link;
@@ -232,3 +233,37 @@ pub fn web_page(hub: &lightspeed_logic::hub::Hub, path: &str, what: &str) -> imp
         .child(web_link(hub, path))
         .child(format!("in a browser {what}"))
 }
+
+/// A color button whose picker calls `on_pick` with the color as "#rrggbb".
+pub fn color<V: 'static>(
+    window: &mut Window,
+    cx: &mut Context<V>,
+    on_pick: impl Fn(&mut V, String, &mut Context<V>) + 'static,
+) -> Entity<ColorPickerState> {
+    let state = cx.new(|cx| ColorPickerState::new(window, cx));
+    cx.subscribe(&state, move |this, _, e: &ColorPickerEvent, cx| {
+        let ColorPickerEvent::Change(color) = e;
+        if let Some(color) = color {
+            on_pick(this, hex_of(*color), cx);
+        }
+    })
+    .detach();
+    state
+}
+
+fn hex_of(color: Hsla) -> String {
+    let c = Rgba::from(color);
+    let byte = |v: f32| (v * 255.).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
+/// Shows the model's color ("#rrggbb", else `fallback`).
+pub fn sync_color(state: &Entity<ColorPickerState>, hex: &str, fallback: u32, window: &mut Window, cx: &mut App) {
+    let color: Hsla = rgb(crate::theme::hex(hex).unwrap_or(fallback)).into();
+    if state.read(cx).value().map(hex_of) != Some(hex_of(color)) {
+        state.update(cx, |s, cx| s.set_value(color, window, cx));
+    }
+}
+
+/// HyperDrive's default team colors
+pub const TEAM_COLORS: [u32; 2] = [0xfe3636, 0x2e89ff];

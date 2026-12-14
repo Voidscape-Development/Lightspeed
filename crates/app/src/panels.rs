@@ -4,6 +4,7 @@ use crate::scoreboard::{PlayerCard, Rev, Seat};
 use crate::ui::{self, Picker};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::Select;
@@ -51,8 +52,9 @@ pub struct BattleView {
     hub: Arc<Hub>,
     rev: Entity<Rev>,
     mode: Picker,
-    /// Each team's name, short name and color
-    team: [[Entity<InputState>; 3]; 2],
+    /// Each team's name and short name, and its color
+    team: [[Entity<InputState>; 2]; 2],
+    colors: [Entity<ColorPickerState>; 2],
     cards: [Vec<Entity<PlayerCard>>; 2],
 }
 
@@ -70,15 +72,18 @@ impl BattleView {
             },
         );
         let team = [0, 1].map(|t| {
-            [("Team name", 0), ("Short name", 1), ("#rrggbb", 2)].map(|(placeholder, field)| {
+            [("Team name", 0), ("Short name", 1)].map(|(placeholder, field)| {
                 ui::text(placeholder, window, cx, move |this: &mut Self, v, _, _| {
-                    if field < 2 || (v.len() == 7 && v.starts_with('#')) {
-                        this.hub
-                            .battle
-                            .lock()
-                            .edit_team(t, |tm| *[&mut tm.name, &mut tm.short_name, &mut tm.color][field] = v);
-                    }
+                    this.hub
+                        .battle
+                        .lock()
+                        .edit_team(t, |tm| *[&mut tm.name, &mut tm.short_name][field] = v);
                 })
+            })
+        });
+        let colors = [0, 1].map(|t| {
+            ui::color(window, cx, move |this: &mut Self, v, _| {
+                this.hub.battle.lock().edit_team(t, |tm| tm.color = v)
             })
         });
         Self {
@@ -86,6 +91,7 @@ impl BattleView {
             rev,
             mode,
             team,
+            colors,
             cards: Default::default(),
         }
     }
@@ -99,16 +105,9 @@ impl BattleView {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .size_7()
-                            .flex_none()
-                            .rounded(cx.theme().radius)
-                            .bg(rgb(crate::theme::hex(&b.teams[t].color).unwrap_or([0xfe3636, 0x2e89ff][t]))),
-                    )
+                    .child(ColorPicker::new(&self.colors[t]).small())
                     .child(div().flex_1().child(Input::new(&self.team[t][0]).small()))
-                    .child(div().w(px(80.)).child(Input::new(&self.team[t][1]).small()))
-                    .child(div().w(px(90.)).child(Input::new(&self.team[t][2]).small())),
+                    .child(div().w(px(80.)).child(Input::new(&self.team[t][1]).small())),
             )
             .child(
                 h_flex()
@@ -163,9 +162,10 @@ impl Render for BattleView {
         ui::sync_pick(&self.mode, mode, window, cx);
         for t in 0..2 {
             let tm = &b.teams[t];
-            for (input, value) in self.team[t].iter().zip([&tm.name, &tm.short_name, &tm.color]) {
+            for (input, value) in self.team[t].iter().zip([&tm.name, &tm.short_name]) {
                 ui::sync(input, value, window, cx);
             }
+            ui::sync_color(&self.colors[t], &tm.color, ui::TEAM_COLORS[t], window, cx);
             cards(
                 &mut self.cards[t],
                 tm.players.len(),
