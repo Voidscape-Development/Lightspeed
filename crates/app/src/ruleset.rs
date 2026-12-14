@@ -243,6 +243,72 @@ impl Render for RulesetView {
                 hub.edit_ruleset(target, |r| r.ban_count = (r.ban_count as i64 + d).max(0) as usize)
             })
         };
+        // Bans by the set's best-of, while there's no count for every set: (games, bans)
+        let mut by_best_of: Vec<(i64, i64)> = ruleset
+            .ban_by_max_games
+            .iter()
+            .filter_map(|(games, bans)| Some((games.parse().ok()?, bans.as_i64()?)))
+            .collect();
+        by_best_of.sort();
+        let per_best_of = ruleset.ban_count == 0 && !by_best_of.is_empty();
+        let set_bans = |rows: Vec<(i64, i64)>| {
+            move |r: &mut Ruleset| r.ban_by_max_games = rows.iter().map(|(g, b)| (g.to_string(), (*b).into())).collect()
+        };
+        let fixed = ruleset.ban_count.max(by_best_of.first().map_or(0, |r| r.1) as usize);
+        let ban_modes = [("Same every set", false), ("Depends on best-of", true)].map(|(label, best_of)| {
+            let button = Button::new(label).small().flex_1().label(label);
+            if best_of == per_best_of { button.primary() } else { button }.on_click(alter(Box::new(move |r| {
+                // The count carries over: to best of 3 and 5, or back from the first best-of
+                let rows = if best_of {
+                    vec![(3, fixed as i64), (5, fixed as i64)]
+                } else {
+                    vec![]
+                };
+                r.ban_count = if best_of { 0 } else { fixed };
+                set_bans(rows)(r)
+            })))
+        });
+        let best_of_rows = by_best_of.iter().enumerate().map(|(i, &(games, bans))| {
+            let rows = by_best_of.clone();
+            let spin = |id: &str, value: i64, games_edited: bool| {
+                let (h, rows) = (hub.clone(), rows.clone());
+                div().w(px(70.)).flex().child(ui::spin(format!("{id}-{i}"), value, move |d, _, _| {
+                    let mut rows = rows.clone();
+                    if games_edited {
+                        // Not onto a best-of that's already listed
+                        let next = (games + d).clamp(1, 99);
+                        if rows.iter().any(|r| r.0 == next) {
+                            return;
+                        }
+                        rows[i].0 = next;
+                    } else {
+                        rows[i].1 = (bans + d).clamp(0, 20);
+                    }
+                    h.edit_ruleset(target, set_bans(rows))
+                }))
+            };
+            let mut rest = rows.clone();
+            rest.remove(i);
+            h_flex()
+                .gap_2()
+                .child(Label::new("Best of").text_sm())
+                .child(spin("games", games, true))
+                .child(div().flex_1())
+                .child(spin("bans", bans, false))
+                .child(Label::new("stages").text_sm().text_color(muted))
+                .child(
+                    Button::new(("best-of-x", i))
+                        .xsmall()
+                        .icon(ui::icon("cancel"))
+                        .tooltip("Remove this best-of")
+                        .on_click(alter(Box::new(set_bans(rest)))),
+                )
+        });
+        let mut more = by_best_of.clone();
+        more.push((
+            by_best_of.last().map_or(3, |r| (r.0 + 2).min(99)),
+            by_best_of.last().map_or(0, |r| r.1),
+        ));
         let (restart, own_hub, n) = (hub.clone(), hub.clone(), if target > 0 { target } else { self.n });
         let last = boards.len() as i64;
         let target_name = |n: i64| match boards.get((n - 1).max(0) as usize).filter(|_| n > 0) {
@@ -427,13 +493,25 @@ impl Render for RulesetView {
                                     ),
                             )
                             .child(
-                                ui::card("Bans after each game", "by the game's winner", cx).child(
-                                    h_flex()
-                                        .gap_2()
-                                        .child(Label::new("Winner bans").text_sm().flex_1())
-                                        .child(div().w(px(70.)).flex().child(bans))
-                                        .child(Label::new("stages").text_sm().text_color(muted)),
-                                ),
+                                ui::card("Bans after each game", "by the game's winner", cx)
+                                    .child(h_flex().gap_1().children(ban_modes))
+                                    .when(!per_best_of, |card| {
+                                        card.child(
+                                            h_flex()
+                                                .gap_2()
+                                                .child(Label::new("Winner bans").text_sm().flex_1())
+                                                .child(div().w(px(70.)).flex().child(bans))
+                                                .child(Label::new("stages").text_sm().text_color(muted)),
+                                        )
+                                    })
+                                    .when(per_best_of, |card| {
+                                        card.children(best_of_rows).child(
+                                            Button::new("add-best-of")
+                                                .small()
+                                                .label("+ Add a best-of")
+                                                .on_click(alter(Box::new(set_bans(more)))),
+                                        )
+                                    }),
                             )
                             .child(
                                 ui::card("Stage clause", "", cx).child(h_flex().gap_1().children(clauses)).child(
