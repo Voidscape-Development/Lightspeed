@@ -2,7 +2,7 @@
 
 use crate::scoreboard::Rev;
 use crate::ui::{self, Picker};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
@@ -85,7 +85,6 @@ impl QueueView {
         let hub = self.hub.clone();
         Button::new(id)
             .xsmall()
-            .ghost()
             .label(label.to_string())
             .on_click(move |_, _, cx| f(&hub, cx))
     }
@@ -257,7 +256,7 @@ impl Render for QueueView {
                                 .label("Load")
                                 .on_click(move |_, _, _| yes.load_next(&stream, false)),
                         )
-                        .child(Button::new("q-no").small().ghost().label("Not now").on_click(move |_, _, _| {
+                        .child(Button::new("q-no").small().label("Not now").on_click(move |_, _, _| {
                             no.queue.lock().ask = None;
                             no.export_queue();
                         })),

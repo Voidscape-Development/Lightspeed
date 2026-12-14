@@ -7,15 +7,16 @@ use crate::queue::QueueView;
 use crate::ruleset::RulesetView;
 use crate::scoreboard::{Rev, ScoreboardView};
 use crate::settings::{PlayerDbView, SettingsView};
+use crate::theme::STATUS_OK;
 use crate::ui::{self, Picker};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightspeed_core::json::py_str;
@@ -26,6 +27,19 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
+
+/// The widgets and their icons, in HyperDrive's order
+const WIDGETS: [(&str, &str); 9] = [
+    ("Scoreboard Manager", "list"),
+    ("Ruleset", ""),
+    ("Commentary", "mic"),
+    ("Tournament Info", "info"),
+    ("Crew/Team Battle", "info"),
+    ("Player List", "list"),
+    ("Bracket", "info"),
+    ("Stream Queue", "list"),
+    ("Display Controls", "eye"),
+];
 
 pub struct MainView {
     hub: Arc<Hub>,
@@ -44,11 +58,16 @@ pub struct MainView {
     bracket: Entity<BracketView>,
     list: Entity<PlayerListView>,
     info: Entity<InfoView>,
-    /// Scoreboards, Team Battle, Commentary, Stream Queue, Bracket, Player List or Tournament Info on the left; Ruleset or Display on the right
-    section: [usize; 2],
+    /// The widget shown, an index of WIDGETS
+    section: usize,
+    /// The tournament and event loaded, and the line above them
     tournament: String,
+    entrants: String,
+    /// Whether the bar asks for a tournament's URL
+    asking: bool,
+    /// How many things are loading in the background
+    busy: usize,
     status: String,
-    address: String,
     /// Sets to pick from for the current scoreboard: (label, id)
     sets: Option<Vec<(String, Value)>>,
     /// Streams and stations to follow on the current scoreboard
@@ -64,7 +83,6 @@ impl MainView {
         hub: Arc<Hub>,
         manager: Arc<Manager>,
         mut events: UnboundedReceiver<Event>,
-        port: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -98,7 +116,7 @@ impl MainView {
             while let Some(n) = opened.recv().await {
                 let shown = this.update(cx, |v, cx| {
                     if (1..=v.boards.len() as i64).contains(&n) {
-                        v.section[0] = 0;
+                        v.section = 0;
                         v.select_board(n as usize - 1, cx);
                         v.sets = Some(vec![]);
                         v.manager.load_sets(false);
@@ -143,7 +161,6 @@ impl MainView {
         let bracket = cx.new(|cx| BracketView::new(hub.clone(), manager.clone(), &rev, window, cx));
         let list = cx.new(|cx| PlayerListView::new(hub.clone(), rev.clone(), cx));
         let info = cx.new(|cx| InfoView::new(hub.clone(), &rev, window, cx));
-        let address = format!("http://{}:{port}", lightspeed_server::local_ip());
         Self {
             hub,
             manager,
@@ -161,10 +178,12 @@ impl MainView {
             bracket,
             list,
             info,
-            section: [0, 0],
+            section: 0,
             tournament: String::new(),
+            entrants: "Tournament".into(),
+            asking: false,
+            busy: 0,
             status: String::new(),
-            address,
             sets: None,
             stations: None,
             settings,
@@ -181,9 +200,19 @@ impl MainView {
                 if let Some(name) = data.get("eventName").map(py_str).filter(|n| !n.is_empty() && n != "None") {
                     self.tournament = format!("{} · {name}", self.tournament);
                 }
+                self.entrants = match data.get("numEntrants").and_then(Value::as_i64) {
+                    Some(n) if n > 0 => format!("Tournament · {n} entrants"),
+                    _ => "Tournament".into(),
+                };
             }
-            Event::ActivityStarted(what) => self.status = format!("Loading {what}…"),
-            Event::ActivityFinished(_) => self.status.clear(),
+            Event::ActivityStarted(what) => {
+                self.busy += 1;
+                self.status = format!("Loading {what}…");
+            }
+            Event::ActivityFinished(_) => {
+                self.busy = self.busy.saturating_sub(1);
+                self.status.clear();
+            }
             Event::ProviderError { message, .. } | Event::TournamentError { message, .. } => self.status = message,
             Event::Stations(list) if self.stations.is_some() => self.stations = Some(list),
             Event::SetsData(data) if data["totalPages"] == 0 && self.sets.is_some() => {
@@ -220,87 +249,237 @@ impl MainView {
         cx.notify();
     }
 
-    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (load, clear) = (cx.entity(), cx.entity());
-        h_flex()
-            .gap_2()
-            .p_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().w(px(360.)).child(Input::new(&self.url).small()))
-            .child(Button::new("load").small().label("Load").on_click(move |_, _, cx| {
-                let v = load.read(cx);
-                let url = normalize_event_url(v.url.read(cx).value().trim());
-                v.hub.ctx.settings.set("TOURNAMENT_URL", url.clone().into());
-                v.manager.set_tournament(&url, false);
-            }))
-            .child(Button::new("unload").small().ghost().label("Clear").on_click(move |_, window, cx| {
-                clear.update(cx, |v, cx| {
-                    v.hub.ctx.settings.set("TOURNAMENT_URL", Value::Null);
-                    v.manager.set_tournament("", false);
-                    v.url.update(cx, |s, cx| s.set_value("", window, cx));
-                    v.tournament.clear();
-                });
-            }))
-            .child(div().w(px(220.)).child(Select::new(&self.game).small().placeholder("Game")))
-            .child(Label::new(self.tournament.clone()).text_sm())
-            .child(div().flex_1())
-            .child({
-                let hub = self.hub.clone();
-                Button::new("pull")
-                    .small()
-                    .ghost()
-                    .label("Pull completed sets")
-                    .on_click(move |_, _, _| {
-                        hub.pull_completed_sets();
-                    })
-            })
-            .child({
-                let settings = self.hub.ctx.settings.clone();
-                let left = self
-                    .hub
-                    .pull_remaining()
-                    .map_or(String::new(), |r| format!(" ({}s)", r.max(0.).ceil()));
-                Checkbox::new("auto-pull")
-                    .label(format!("Auto{left}"))
-                    .checked(!left.is_empty())
-                    .on_click(move |on, _, _| settings.set("general.completed_sets_auto_pull", (*on).into()))
-            })
-            .children([(2usize, "Player database"), (1, "Settings")].map(|(page, label)| {
-                Button::new(("page", page))
-                    .small()
-                    .when(self.page != page, |b| b.ghost())
-                    .label(label)
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.page = if v.page == page { 0 } else { page };
-                        cx.notify();
-                    }))
-            }))
-            .child(Label::new(self.status.clone()).text_xs().text_color(cx.theme().muted_foreground))
-            .child(Label::new(self.address.clone()).text_xs().text_color(cx.theme().muted_foreground))
+    fn unload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hub.ctx.settings.set("TOURNAMENT_URL", Value::Null);
+        self.manager.set_tournament("", false);
+        self.url.update(cx, |s, cx| s.set_value("", window, cx));
+        self.tournament.clear();
+        cx.notify();
     }
 
-    fn sections(&self, side: usize, names: &[&str], cx: &mut Context<Self>) -> impl IntoElement {
+    /// The command bar: the tournament and game that are loaded, completed sets, and the window's menu.
+    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let (muted, border, surface, accent) = (t.muted_foreground, t.border, t.popover, t.primary);
         let me = cx.entity();
-        TabBar::new(("sections", side))
-            .selected_index(self.section[side])
-            .children(names.iter().map(|n| Tab::new().label(n.to_string())))
+        let shown = me.clone();
+        let show = move |page: usize| {
+            let me = shown.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                me.update(cx, |v, cx| {
+                    v.page = if v.page == page { 0 } else { page };
+                    cx.notify();
+                })
+            }
+        };
+        let tournament = if self.tournament.is_empty() {
+            Button::new("tournament")
+                .primary()
+                .small()
+                .label("Load tournament")
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.asking = !v.asking;
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            let me = me.clone();
+            Button::new("tournament")
+                .outline()
+                .h(px(36.))
+                .dropdown_caret(true)
+                .child(
+                    v_flex()
+                        .items_start()
+                        .max_w(px(360.))
+                        .overflow_hidden()
+                        .child(Label::new(self.entrants.clone()).text_xs().text_color(muted))
+                        .child(Label::new(self.tournament.clone()).text_sm().font_weight(FontWeight::BOLD)),
+                )
+                .dropdown_menu(move |menu, _, _| {
+                    let (repull, other, unload) = (me.clone(), me.clone(), me.clone());
+                    menu.item(PopupMenuItem::new("Repull entrants").on_click(move |_, _, cx| repull.read(cx).manager.load_entrants()))
+                        .item(PopupMenuItem::new("Load a different tournament…").on_click(move |_, _, cx| {
+                            other.update(cx, |v, cx| {
+                                v.asking = true;
+                                cx.notify();
+                            })
+                        }))
+                        .item(
+                            PopupMenuItem::new("Unload tournament")
+                                .on_click(move |_, window, cx| unload.update(cx, |v, cx| v.unload(window, cx))),
+                        )
+                })
+                .into_any_element()
+        };
+        let (games, code) = (self.hub.ctx.games.clone(), self.hub.ctx.game_codename());
+        let (status, detail) = match self.hub.pull_remaining() {
+            Some(left) => (rgb(STATUS_OK).into(), format!("Next pull in {}s", left.max(0.).ceil())),
+            None => (muted.opacity(0.5), "Auto pull off".into()),
+        };
+        let (settings, pull, pull_now) = (self.hub.ctx.settings.clone(), self.hub.clone(), self.hub.clone());
+        h_flex()
+            .relative()
+            .gap_2()
+            .px_3()
+            .py_1p5()
+            .bg(surface)
+            .border_b_1()
+            .border_color(border)
+            .child(img(std::path::PathBuf::from("assets/icons/icon.png")).size_7().rounded(px(6.)))
+            .child(tournament)
+            .child(div().w(px(180.)).child(Select::new(&self.game).small().placeholder("Game")))
+            .child(
+                Button::new("game-menu")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronDown)
+                    .dropdown_menu(move |menu, _, _| {
+                        let (games, code) = (games.clone(), code.clone());
+                        menu.item(PopupMenuItem::new("Reload game assets").on_click(move |_, _, _| {
+                            let (games, code) = (games.clone(), code.clone());
+                            std::thread::spawn(move || {
+                                games.load_games();
+                                if let Some(code) = code {
+                                    games.load_game(&code, false, true);
+                                }
+                            });
+                        }))
+                    }),
+            )
+            .child(div().flex_1())
+            .child(Label::new(self.status.clone()).text_xs().text_color(muted))
+            .child(
+                Button::new("completed-sets")
+                    .outline()
+                    .small()
+                    .rounded(px(15.))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().size_2().rounded_full().bg(status))
+                            .child(Label::new("Completed sets").text_sm().font_weight(FontWeight::BOLD))
+                            .child(Label::new(detail).text_sm().text_color(muted)),
+                    )
+                    .dropdown_menu(move |menu, _, _| {
+                        let (settings, pull) = (settings.clone(), pull.clone());
+                        let on = settings.get_bool("general.completed_sets_auto_pull");
+                        menu.item(
+                            PopupMenuItem::new("Auto pull")
+                                .checked(on)
+                                .on_click(move |_, _, _| settings.set("general.completed_sets_auto_pull", (!on).into())),
+                        )
+                        .item(PopupMenuItem::new("Pull completed sets now").on_click(move |_, _, _| {
+                            pull.pull_completed_sets();
+                        }))
+                    }),
+            )
+            .child(
+                Button::new("pull")
+                    .ghost()
+                    .small()
+                    .child(ui::icon("refresh").size(px(18.)))
+                    .tooltip("Pull completed sets now")
+                    .on_click(move |_, _, _| {
+                        pull_now.pull_completed_sets();
+                    }),
+            )
+            .child(div().w(px(1.)).h(px(26.)).bg(border))
+            .child(
+                Button::new("players")
+                    .ghost()
+                    .small()
+                    .child(ui::icon("db").size(px(18.)))
+                    .tooltip("Player database")
+                    .on_click(show.clone()(2)),
+            )
+            .child(
+                Button::new("menu")
+                    .ghost()
+                    .small()
+                    .child(ui::icon("menu").size(px(18.)))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        menu.item(PopupMenuItem::new("Player database").icon(ui::icon("db")).on_click(show(2)))
+                            .separator()
+                            .link("Report a bug", "https://github.com/Voidscape-Development/HyperDrive/issues")
+                            .link(
+                                "Contribute to the Asset Database",
+                                "https://github.com/joaorb64/StreamHelperAssets/",
+                            )
+                            .separator()
+                            .item(PopupMenuItem::new("Settings").icon(ui::icon("settings")).on_click(show(1)))
+                    }),
+            )
+            // Something is loading in the background
+            .when(self.busy > 0, |bar| {
+                bar.child(div().absolute().bottom_0().left_0().right_0().h(px(2.)).bg(accent))
+            })
+    }
+
+    /// Asks for the tournament to load, under the bar.
+    fn ask_url(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .bg(cx.theme().popover)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(Label::new("Tournament").text_sm().font_weight(FontWeight::BOLD))
+            .child(div().w(px(460.)).child(Input::new(&self.url).small()))
+            .child(
+                Button::new("load")
+                    .primary()
+                    .small()
+                    .label("Load")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        let url = normalize_event_url(v.url.read(cx).value().trim());
+                        v.hub.ctx.settings.set("TOURNAMENT_URL", url.clone().into());
+                        v.manager.set_tournament(&url, false);
+                        v.asking = false;
+                        cx.notify();
+                    })),
+            )
+            .child(Button::new("cancel").small().label("Cancel").on_click(cx.listener(|v, _, _, cx| {
+                v.asking = false;
+                cx.notify();
+            })))
+    }
+
+    /// The widgets' tabs, in HyperDrive's order.
+    fn widgets(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity();
+        TabBar::new("widgets")
+            .underline()
+            .px_2()
+            .selected_index(self.section)
+            .children(WIDGETS.map(|(name, icon)| {
+                let tab = Tab::new().label(name);
+                if icon.is_empty() {
+                    tab
+                } else {
+                    tab.prefix(ui::icon(icon).small().mr_1())
+                }
+            }))
             .on_click(move |i, _, cx| {
                 me.update(cx, |v, cx| {
-                    v.section[side] = *i;
+                    v.section = *i;
                     cx.notify();
                 })
             })
     }
 
+    /// The scoreboards' tabs, and the buttons adding and removing one.
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
-        let (add, remove, sets, stations) = (me.clone(), me.clone(), me.clone(), me.clone());
+        let (add, remove) = (me.clone(), me.clone());
         h_flex()
             .gap_1()
             .px_2()
+            .pt_1()
             .child(
                 TabBar::new("boards")
+                    .underline()
                     .selected_index(self.current)
                     .children(
                         self.hub
@@ -312,40 +491,50 @@ impl MainView {
                     )
                     .on_click(move |i, _, cx| me.update(cx, |v, cx| v.select_board(*i, cx))),
             )
-            .child(Button::new("add-board").small().ghost().label("+").on_click(move |_, _, cx| {
-                add.update(cx, |v, cx| {
-                    let n = v.hub.add_scoreboard();
-                    v.select_board(n - 1, cx);
-                })
-            }))
-            .child(Button::new("remove-board").small().ghost().label("−").on_click(move |_, _, cx| {
+            .child(div().flex_1())
+            .child(Button::new("remove-board").small().label("−").on_click(move |_, _, cx| {
                 remove.update(cx, |v, cx| {
                     v.hub.remove_scoreboard();
                     let last = v.hub.boards.lock().len() - 1;
                     v.select_board(v.current.min(last), cx);
                 })
             }))
-            .child(div().flex_1())
-            .child(
-                Button::new("stations")
-                    .small()
-                    .ghost()
-                    .label("Track a stream or station…")
-                    .on_click(move |_, _, cx| {
-                        stations.update(cx, |v, cx| {
-                            v.stations = Some(vec![]);
-                            v.manager.load_stations();
-                            cx.notify();
-                        })
-                    }),
-            )
-            .child(Button::new("sets").small().label("Load set").on_click(move |_, _, cx| {
-                sets.update(cx, |v, cx| {
-                    v.sets = Some(vec![]);
-                    v.manager.load_sets(false);
-                    cx.notify();
+            .child(Button::new("add-board").small().label("+ Scoreboard").on_click(move |_, _, cx| {
+                add.update(cx, |v, cx| {
+                    let n = v.hub.add_scoreboard();
+                    v.select_board(n - 1, cx);
                 })
             }))
+    }
+
+    /// The scoreboard's set and station buttons, and where to edit it from a browser.
+    fn board_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pick = |id: &'static str, icon: &str, label: &'static str, stations: bool| {
+            Button::new(id)
+                .small()
+                .flex_1()
+                .icon(ui::icon(icon))
+                .label(label)
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if stations {
+                        v.stations = Some(vec![]);
+                        v.manager.load_stations();
+                    } else {
+                        v.sets = Some(vec![]);
+                        v.manager.load_sets(false);
+                    }
+                    cx.notify();
+                }))
+        };
+        v_flex()
+            .gap_2()
+            .child(h_flex().gap_2().child(pick("sets", "list", "Load a set…", false)).child(pick(
+                "stations",
+                "station",
+                "Track a stream or station…",
+                true,
+            )))
+            .child(ui::web_page(&self.hub, "scoreboard", "to edit the scoreboard remotely."))
     }
 
     fn set_list(&self, sets: &[(String, Value)], cx: &mut Context<Self>) -> impl IntoElement {
@@ -363,7 +552,7 @@ impl MainView {
                 h_flex()
                     .justify_between()
                     .child(Label::new(if sets.is_empty() { "Loading sets…" } else { "Pick a set" }).text_sm())
-                    .child(Button::new("close-sets").small().ghost().label("Close").on_click(move |_, _, cx| {
+                    .child(Button::new("close-sets").small().label("Close").on_click(move |_, _, cx| {
                         close.update(cx, |v, cx| {
                             v.sets = None;
                             cx.notify();
@@ -412,18 +601,12 @@ impl MainView {
                         })
                         .text_sm(),
                     )
-                    .child(
-                        Button::new("close-stations")
-                            .small()
-                            .ghost()
-                            .label("Close")
-                            .on_click(move |_, _, cx| {
-                                close.update(cx, |v, cx| {
-                                    v.stations = None;
-                                    cx.notify();
-                                })
-                            }),
-                    ),
+                    .child(Button::new("close-stations").small().label("Close").on_click(move |_, _, cx| {
+                        close.update(cx, |v, cx| {
+                            v.stations = None;
+                            cx.notify();
+                        })
+                    })),
             )
             .children(stations.iter().enumerate().map(|(i, st)| {
                 let kind = if st["type"] == "stream" { "Stream" } else { "Station" };
@@ -454,7 +637,6 @@ impl MainView {
                     .child(
                         Button::new(("track-next", i))
                             .small()
-                            .ghost()
                             .label("From its next set")
                             .on_click(pick(true)),
                     )
@@ -481,69 +663,63 @@ impl Render for MainView {
         self.current = self.current.min(count.saturating_sub(1));
         let sets = self.sets.clone();
         let stations = self.stations.clone();
+        let page = |title: &'static str, view: AnyView, cx: &mut Context<Self>| {
+            let header = h_flex()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(Label::new(title).font_weight(FontWeight::BOLD).flex_1())
+                .child(
+                    Button::new("close-page")
+                        .small()
+                        .label("Close")
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.page = 0;
+                            cx.notify();
+                        })),
+                );
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(header)
+                .child(div().flex_1().min_h_0().child(view))
+        };
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.top_bar(cx))
-            .when(self.page == 1, |c| c.child(div().flex_1().min_h_0().child(self.settings.clone())))
-            .when(self.page == 2, |c| c.child(div().flex_1().min_h_0().child(self.players.clone())))
+            .when(self.asking, |c| c.child(self.ask_url(cx)))
+            .when(self.page == 1, |c| c.child(page("Settings", self.settings.clone().into(), cx)))
+            .when(self.page == 2, |c| {
+                c.child(page("Player database", self.players.clone().into(), cx))
+            })
             .when(self.page == 0, |c| {
-                c.child(
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .items_start()
-                        .child(
-                            v_flex()
-                                .id("left")
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .overflow_y_scrollbar()
-                                .child(self.sections(
-                                    0,
-                                    &[
-                                        "Scoreboards",
-                                        "Team Battle",
-                                        "Commentary",
-                                        "Stream Queue",
-                                        "Bracket",
-                                        "Player List",
-                                        "Tournament Info",
-                                    ],
-                                    cx,
-                                ))
-                                .map(|left| match self.section[0] {
-                                    0 => left
-                                        .child(self.tabs(cx))
-                                        .children(sets.map(|s| div().p_2().child(self.set_list(&s, cx))))
-                                        .children(stations.map(|s| div().p_2().child(self.station_list(&s, cx))))
-                                        .child(self.boards[self.current].clone()),
-                                    1 => left.child(self.battle.clone()),
-                                    2 => left.child(self.comms.clone()),
-                                    3 => left.child(self.queue.clone()),
-                                    4 => left.child(self.bracket.clone()),
-                                    5 => left.child(self.list.clone()),
-                                    _ => left.child(self.info.clone()),
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id("right")
-                                .w(px(380.))
-                                .flex_none()
-                                .h_full()
-                                .border_l_1()
-                                .border_color(cx.theme().border)
-                                .overflow_y_scrollbar()
-                                .child(self.sections(1, &["Ruleset", "Display"], cx))
-                                .map(|right| match self.section[1] {
-                                    0 => right.child(self.ruleset.clone()),
-                                    _ => right.child(self.display.clone()),
-                                }),
-                        ),
-                )
+                c.child(self.widgets(cx))
+                    .child(v_flex().id("widget").flex_1().min_h_0().overflow_y_scrollbar().map(|w| {
+                        match self.section {
+                            0 => w.child(self.tabs(cx)).child(
+                                ui::group("", cx)
+                                    .m_2()
+                                    .mt_0()
+                                    .p_3()
+                                    .gap_3()
+                                    .child(self.boards[self.current].clone())
+                                    .child(self.board_footer(cx))
+                                    .children(sets.map(|s| self.set_list(&s, cx).into_any_element()))
+                                    .children(stations.map(|s| self.station_list(&s, cx).into_any_element())),
+                            ),
+                            1 => w.child(self.ruleset.clone()),
+                            2 => w.child(self.comms.clone()),
+                            3 => w.child(self.info.clone()),
+                            4 => w.child(self.battle.clone()),
+                            5 => w.child(self.list.clone()),
+                            6 => w.child(self.bracket.clone()),
+                            7 => w.child(self.queue.clone()),
+                            _ => w.child(self.display.clone()),
+                        }
+                    }))
             })
     }
 }

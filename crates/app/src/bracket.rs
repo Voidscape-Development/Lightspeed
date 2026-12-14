@@ -3,7 +3,7 @@
 
 use crate::scoreboard::Rev;
 use crate::ui::{self, Picker};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
@@ -79,7 +79,7 @@ impl BracketView {
 
     fn focus_btn(&self, id: &'static str, label: &str, f: impl Fn(&mut Channel) + 'static) -> Button {
         let hub = self.hub.clone();
-        Button::new(id).small().ghost().label(label.to_string()).on_click(move |_, _, _| {
+        Button::new(id).small().label(label.to_string()).on_click(move |_, _, _| {
             let c = hub.brackets.lock().focus.current.clone();
             hub.focus_do(&c, &f);
         })
@@ -107,33 +107,21 @@ impl BracketView {
                     }),
             )
             .child(div().w(px(140.)).child(Input::new(&self.channel).small()))
-            .child(
-                Button::new("ch-add")
-                    .small()
-                    .ghost()
-                    .label("Add channel")
-                    .on_click(move |_, window, cx| {
-                        add.update(cx, |v, cx| {
-                            let name = v.channel.read(cx).value().to_string();
-                            v.hub.brackets_do(|b| drop(b.focus.add(&name, None)));
-                            v.channel.update(cx, |s, cx| s.set_value("", window, cx));
-                        })
-                    }),
-            )
+            .child(Button::new("ch-add").small().label("Add channel").on_click(move |_, window, cx| {
+                add.update(cx, |v, cx| {
+                    let name = v.channel.read(cx).value().to_string();
+                    v.hub.brackets_do(|b| drop(b.focus.add(&name, None)));
+                    v.channel.update(cx, |s, cx| s.set_value("", window, cx));
+                })
+            }))
             .when(b.focus.current != "main", |r| {
-                r.child(
-                    Button::new("ch-remove")
-                        .small()
-                        .ghost()
-                        .label("Remove channel")
-                        .on_click(move |_, _, _| {
-                            let state = remove.ctx.state.clone();
-                            remove.brackets_do(|b| {
-                                let c = b.focus.current.clone();
-                                b.focus.remove(&c, &state);
-                            });
-                        }),
-                )
+                r.child(Button::new("ch-remove").small().label("Remove channel").on_click(move |_, _, _| {
+                    let state = remove.ctx.state.clone();
+                    remove.brackets_do(|b| {
+                        let c = b.focus.current.clone();
+                        b.focus.remove(&c, &state);
+                    });
+                }))
             })
     }
 
@@ -170,14 +158,12 @@ impl BracketView {
                     r.child(
                         Button::new(SharedString::from(format!("{key}-up")))
                             .xsmall()
-                            .ghost()
                             .label("+")
                             .on_click(edit(|b, id, s, _| b.set_score(id, s, b.m(id).score[s] + 1), 0)),
                     )
                     .child(
                         Button::new(SharedString::from(format!("{key}-win")))
                             .xsmall()
-                            .ghost()
                             .label("W")
                             .on_click(edit(|b, id, s, _| b.set_winner(id, Some(s)), 0)),
                     )
@@ -199,7 +185,6 @@ impl BracketView {
                         r.child(
                             Button::new(SharedString::from(format!("{}-clear", m.id)))
                                 .xsmall()
-                                .ghost()
                                 .label("Clear")
                                 .on_click(move |_, _, _| {
                                     hub.brackets_do(|bs| {
@@ -398,7 +383,6 @@ impl Render for BracketView {
                     .child(
                         Button::new("get-phases")
                             .small()
-                            .ghost()
                             .label("Get phases")
                             .on_click(move |_, _, _| mgr.get_tournament_phases()),
                     )
@@ -413,7 +397,6 @@ impl Render for BracketView {
                     .child(
                         Button::new("update-sets")
                             .small()
-                            .ghost()
                             .label(if fetching { "Updating…" } else { "Update sets" })
                             .on_click(move |_, _, _| {
                                 hub3.refresh_bracket_sets();

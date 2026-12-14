@@ -3,10 +3,10 @@
 
 use crate::ui;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -298,60 +298,81 @@ impl Render for SettingsView {
                 ui::sync(input, &self.value(key, kind), window, cx);
             }
         }
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
         h_flex()
             .size_full()
             .items_start()
-            .child(v_flex().w(px(200.)).p_2().gap_1().children(PAGES.iter().enumerate().map(|(i, p)| {
-                Button::new(("page", i))
-                    .small()
-                    .when(i != self.page, |b| b.ghost())
-                    .label(p.0)
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.page = i;
-                        cx.notify();
-                    }))
-            })))
+            .child(
+                v_flex()
+                    .w(px(240.))
+                    .h_full()
+                    .p_2()
+                    .gap_1()
+                    .bg(theme.popover)
+                    .border_r_1()
+                    .border_color(theme.border)
+                    .children(PAGES.iter().enumerate().map(|(i, p)| {
+                        div()
+                            .id(("page", i))
+                            .px_2()
+                            .py_1()
+                            .rounded(theme.radius)
+                            .text_sm()
+                            .hover(|s| s.bg(theme.muted))
+                            .when(i == self.page, |d| d.bg(theme.accent).text_color(theme.link))
+                            .child(p.0)
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.page = i;
+                                cx.notify();
+                            }))
+                    })),
+            )
             .child(
                 v_flex()
                     .id("settings-rows")
                     .flex_1()
                     .h_full()
-                    .p_3()
-                    .gap_3()
+                    .p_6()
+                    .gap_1()
                     .overflow_y_scrollbar()
-                    .child(Label::new(title).text_lg())
-                    .child(Label::new(about).text_sm().text_color(muted))
-                    .children(rows.iter().map(|&(key, kind, name, help)| {
-                        let control = match kind {
-                            Toggle(default, invert) => {
-                                let s = self.hub.ctx.settings.clone();
-                                let on = s.get(key).and_then(|v| v.as_bool()).unwrap_or(default) != invert;
-                                Checkbox::new(key)
-                                    .checked(on)
-                                    .on_click(move |on, _, _| s.set(key, (*on != invert).into()))
-                                    .into_any_element()
-                            }
-                            _ => {
-                                let input = &self.inputs.iter().find(|i| i.0 == key).unwrap().1;
-                                let input = Input::new(input).small();
-                                div()
-                                    .w(px(260.))
-                                    .child(if matches!(kind, Secret) { input.mask_toggle() } else { input })
-                                    .into_any_element()
-                            }
-                        };
-                        h_flex()
+                    .child(Label::new(title).text_xl().font_weight(FontWeight::BOLD))
+                    .child(Label::new(about).text_sm().mb_3())
+                    .child(
+                        ui::card("", "", cx)
+                            .max_w(px(800.))
                             .gap_3()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .child(Label::new(name).text_sm())
-                                    .when(!help.is_empty(), |c| c.child(Label::new(help).text_xs().text_color(muted))),
-                            )
-                            .child(control)
-                    })),
+                            .children(rows.iter().map(|&(key, kind, name, help)| {
+                                let control = match kind {
+                                    Toggle(default, invert) => {
+                                        let s = self.hub.ctx.settings.clone();
+                                        let on = s.get(key).and_then(|v| v.as_bool()).unwrap_or(default) != invert;
+                                        Switch::new(key)
+                                            .checked(on)
+                                            .on_click(move |on, _, _| s.set(key, (*on != invert).into()))
+                                            .into_any_element()
+                                    }
+                                    _ => {
+                                        let input = &self.inputs.iter().find(|i| i.0 == key).unwrap().1;
+                                        let input = Input::new(input).small();
+                                        div()
+                                            .w(px(260.))
+                                            .child(if matches!(kind, Secret) { input.mask_toggle() } else { input })
+                                            .into_any_element()
+                                    }
+                                };
+                                h_flex()
+                                    .gap_3()
+                                    .items_center()
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .child(Label::new(name).text_sm().font_weight(FontWeight::BOLD))
+                                            .when(!help.is_empty(), |c| c.child(Label::new(help).text_sm().text_color(muted))),
+                                    )
+                                    .child(control)
+                            })),
+                    ),
             )
     }
 }
@@ -512,14 +533,12 @@ impl Render for PlayerDbView {
                             .child(
                                 Button::new("import")
                                     .small()
-                                    .ghost()
                                     .label("Import JSON")
                                     .on_click(cx.listener(|v, _, _, cx| v.file(false, cx))),
                             )
                             .child(
                                 Button::new("export")
                                     .small()
-                                    .ghost()
                                     .label("Export JSON")
                                     .on_click(cx.listener(|v, _, _, cx| v.file(true, cx))),
                             )
@@ -545,14 +564,17 @@ impl Render for PlayerDbView {
                                             .on_click(cx.listener(|v, _, _, cx| v.save(cx))),
                                     )
                                     .when_some(tag, |c, tag| {
-                                        c.child(Button::new("delete").small().ghost().label("Delete").on_click(cx.listener(
-                                            move |v, _, _, cx| {
-                                                v.hub.ctx.db.delete_players(&[tag.as_str()]);
-                                                v.editing = None;
-                                                v.message = format!("Deleted {tag}");
-                                                cx.notify();
-                                            },
-                                        )))
+                                        c.child(
+                                            Button::new("delete")
+                                                .small()
+                                                .label("Delete")
+                                                .on_click(cx.listener(move |v, _, _, cx| {
+                                                    v.hub.ctx.db.delete_players(&[tag.as_str()]);
+                                                    v.editing = None;
+                                                    v.message = format!("Deleted {tag}");
+                                                    cx.notify();
+                                                })),
+                                        )
                                     }),
                             )
                     }),

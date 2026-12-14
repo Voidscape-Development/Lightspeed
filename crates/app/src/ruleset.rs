@@ -2,7 +2,7 @@
 
 use crate::scoreboard::Rev;
 use crate::ui::{self, Picker};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
@@ -128,7 +128,6 @@ impl Render for RulesetView {
                 .child(
                     Button::new(SharedString::from(format!("stage-{code}")))
                         .small()
-                        .ghost()
                         .label(kind)
                         .on_click(move |_, _, _| {
                             let mut r = hub.ruleset.lock().clone();
@@ -211,7 +210,7 @@ impl RulesetView {
         });
         let act = |id: &'static str, label: &'static str, f: fn(&mut lightspeed_logic::hub::Board)| {
             let hub = self.hub.clone();
-            Button::new(id).small().ghost().label(label).on_click(move |_, _, _| {
+            Button::new(id).small().label(label).on_click(move |_, _, _| {
                 let _ = hub.with(n, f);
             })
         };

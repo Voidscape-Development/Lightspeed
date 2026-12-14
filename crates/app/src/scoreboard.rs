@@ -1,7 +1,7 @@
 //! A scoreboard's panel: the set's phase, match, best of and score, and each team's players.
 
 use crate::ui::{self, Picker};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
@@ -28,6 +28,16 @@ fn characters(hub: &Hub) -> Vec<(SharedString, String)> {
         .character_items()
         .into_iter()
         .map(|i| (i.label.into(), i.data["en_name"].as_str().unwrap_or("").to_string()))
+        .collect()
+}
+
+/// A country's states: (label, code).
+fn states(hub: &Hub, country: &str) -> Vec<(SharedString, String)> {
+    let states = hub.ctx.countries.countries.get(country).and_then(|c| c["states"].as_object());
+    states
+        .into_iter()
+        .flatten()
+        .map(|(code, s)| (format!("{} ({code})", s["name"].as_str().unwrap_or("")).into(), code.clone()))
         .collect()
 }
 
@@ -78,6 +88,9 @@ pub struct PlayerCard {
     texts: Vec<(&'static str, Entity<InputState>)>,
     country: Picker,
     countries: Vec<(SharedString, String)>,
+    state: Picker,
+    /// The country whose states the state picker lists
+    states_of: String,
     slots: Vec<(Picker, Picker, String)>,
     game: String,
 }
@@ -87,11 +100,11 @@ impl PlayerCard {
         cx.observe(rev, |_, _, cx| cx.notify()).detach();
         let fields = [
             ("team", "Sponsor"),
-            ("name", "Tag"),
-            ("real_name", "Name"),
-            ("twitter", "Twitter"),
+            ("name", "GamerTag"),
+            ("real_name", "Real Name"),
+            ("twitter", "Handle Only"),
             ("pronoun", "Pronouns"),
-            ("custom_textbox", "Custom"),
+            ("custom_textbox", "Additional information"),
         ];
         let texts = fields
             .into_iter()
@@ -124,12 +137,18 @@ impl PlayerCard {
                 this.seat.edit(&this.hub, |pl| (pl.country, pl.state) = (code, String::new()));
             },
         );
+        let state = ui::picker(vec![], window, cx, |this: &mut Self, label, _, _| {
+            let code = states(&this.hub, &this.states_of).into_iter().find(|s| s.0 == label).map(|s| s.1);
+            this.seat.edit(&this.hub, |pl| pl.state = code.unwrap_or_default());
+        });
         Self {
             hub,
             seat,
             texts,
             country,
             countries,
+            state,
+            states_of: String::new(),
             slots: vec![],
             game: String::new(),
         }
@@ -188,50 +207,78 @@ impl Render for PlayerCard {
         sync_player(self, &player, window, cx);
         let seat = self.seat;
         let input = |key: &str| Input::new(&self.texts.iter().find(|x| x.0 == key).unwrap().1).small();
-        let (save, clear) = (self.hub.clone(), self.hub.clone());
-        v_flex()
-            .gap_1()
-            .p_2()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
+        let mark = |name: &str| div().w_6().flex().justify_center().child(ui::icon(name));
+        let hub = &self.hub;
+        let (save, clear, seed, birthday) = (hub.clone(), hub.clone(), hub.clone(), hub.clone());
+        let known = hub.ctx.db.get(&player.name).is_some();
+        let characters = self.slots.iter().map(|(character, skin, _)| {
+            h_flex()
+                .gap_1()
+                .child(div().flex_1().child(Select::new(character).small().placeholder("Character")))
+                .child(div().w(px(160.)).child(Select::new(skin).small().placeholder("Skin")))
+        });
+        ui::group("", cx)
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().w(px(90.)).child(input("team")))
-                    .child(div().flex_1().child(input("name")))
-                    .child(Button::new("save").small().ghost().label("Save").on_click(move |_, _, _| {
-                        if let Some(pl) = seat.get(&save) {
-                            save_player(&save.ctx, &pl);
-                        }
-                    }))
+                    .child(div().w(px(130.)).child(input("team")))
+                    .child(div().flex_1().child(input("name"))),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(mark("seed_leaf"))
+                    .child(div().w(px(84.)).flex().child(ui::spin("seed", player.seed, move |d, _, _| {
+                        seat.edit(&seed, |pl| pl.seed = (pl.seed + d).max(0))
+                    })))
+                    .child(div().flex_1().child(input("real_name")))
+                    .child(div().flex_1().child(input("pronoun"))),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(mark("socials/twitter"))
+                    .child(div().flex_1().child(input("twitter")))
                     .child(
-                        Button::new("clear")
-                            .small()
-                            .ghost()
-                            .label("Clear")
-                            .on_click(move |_, _, _| seat.clear(&clear)),
+                        Checkbox::new("birthday")
+                            .label("Birthday?")
+                            .checked(player.birthday)
+                            .on_click(move |on, _, _| seat.edit(&birthday, |pl| pl.birthday = *on)),
                     ),
             )
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().flex_1().child(input("real_name")))
-                    .child(div().flex_1().child(input("twitter")))
-                    .child(div().w(px(90.)).child(input("pronoun"))),
+                    .child(mark("location"))
+                    .child(div().flex_1().child(Select::new(&self.country).small().placeholder("Country")))
+                    .child(div().flex_1().child(Select::new(&self.state).small().placeholder("State"))),
             )
+            .child(ui::group("CHARACTERS", cx).children(characters))
+            .child(input("custom_textbox"))
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().flex_1().child(Select::new(&self.country).small().placeholder("Country")))
-                    .child(div().flex_1().child(input("custom_textbox"))),
+                    .child(
+                        Button::new("save")
+                            .small()
+                            .flex_1()
+                            .icon(ui::icon("save"))
+                            .label(if known { "Update player" } else { "Save new player" })
+                            .on_click(move |_, _, _| {
+                                if let Some(pl) = seat.get(&save) {
+                                    save_player(&save.ctx, &pl);
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("clear")
+                            .small()
+                            .flex_1()
+                            .icon(ui::icon("undo"))
+                            .label("Clear")
+                            .on_click(move |_, _, _| seat.clear(&clear)),
+                    ),
             )
-            .children(self.slots.iter().map(|(character, skin, _)| {
-                h_flex()
-                    .gap_1()
-                    .child(div().flex_1().child(Select::new(character).small().placeholder("Character")))
-                    .child(div().w(px(140.)).child(Select::new(skin).small().placeholder("Skin")))
-            }))
     }
 }
 
@@ -247,6 +294,16 @@ fn sync_player(card: &mut PlayerCard, player: &Player, window: &mut Window, cx: 
         .find(|c| c.1 == player.country)
         .map_or(SharedString::default(), |c| c.0.clone());
     ui::sync_pick(&card.country, &country, window, cx);
+    let all = states(&card.hub, &player.country);
+    if card.states_of != player.country {
+        card.states_of = player.country.clone();
+        ui::set_items(&card.state, all.iter().map(|s| s.0.clone()).collect(), window, cx);
+    }
+    let state = all
+        .iter()
+        .find(|s| s.1 == player.state)
+        .map_or(SharedString::default(), |s| s.0.clone());
+    ui::sync_pick(&card.state, &state, window, cx);
     let chars = characters(&card.hub);
     for (i, pick) in player.picks.iter().enumerate() {
         let Some((character, skin, shown)) = card.slots.get_mut(i) else {
@@ -277,6 +334,8 @@ pub struct ScoreboardView {
     colors: [Entity<InputState>; 2],
     cards: [Vec<Entity<PlayerCard>>; 2],
     games: Entity<crate::games::GamesView>,
+    /// Whether the set's games are shown
+    show_games: bool,
 }
 
 impl ScoreboardView {
@@ -289,7 +348,7 @@ impl ScoreboardView {
             edit(&this.hub, this.n, |b| b.sb.set_match(&v))
         });
         let team_names = [0, 1].map(|t| {
-            ui::text("Team name", window, cx, move |this: &mut Self, v, _, _| {
+            ui::text(["TEAM 1", "TEAM 2"][t], window, cx, move |this: &mut Self, v, _, _| {
                 edit(&this.hub, this.n, |b| b.sb.edit_team(t, |tm| tm.name = v))
             })
         });
@@ -326,32 +385,36 @@ impl ScoreboardView {
             team_names,
             colors,
             cards: Default::default(),
+            show_games: false,
         }
     }
 
-    fn team(&self, t: usize, losers: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn team(&self, t: usize, team: &lightspeed_logic::scoreboard::Team, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = self.hub.clone();
         let n = self.n;
+        // HyperDrive's default team colors
+        let color = rgb(crate::theme::hex(&team.color).unwrap_or([0xfe3636, 0x2e89ff][t]));
         v_flex()
             .flex_1()
+            .min_w_0()
             .gap_2()
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_2()
+                    .child(div().size_7().flex_none().rounded(cx.theme().radius).bg(color))
                     .child(div().flex_1().child(Input::new(&self.team_names[t]).small()))
-                    .child(div().w(px(90.)).child(Input::new(&self.colors[t]).small()))
+                    .child(div().w(px(84.)).child(Input::new(&self.colors[t]).small()))
                     .child(
                         Checkbox::new(("losers", t))
-                            .label("[L]")
-                            .checked(losers)
+                            .label("LOSERS")
+                            .checked(team.losers)
                             .on_click(move |checked, _, _| {
                                 let losers = *checked;
                                 let _ = hub.with(n, |b| b.sb.edit_team(t, |tm| tm.losers = losers));
                             }),
                     ),
             )
-            .children(self.cards[t].iter().cloned())
-            .text_color(cx.theme().foreground)
+            .child(ui::group("", cx).gap_2().children(self.cards[t].iter().cloned()))
     }
 }
 
@@ -399,7 +462,6 @@ impl ScoreboardView {
                             c.child(
                                 Button::new("hold")
                                     .small()
-                                    .ghost()
                                     .label("Hold")
                                     .on_click(move |_, _, _| hold.next_set(n, false)),
                             )
@@ -414,7 +476,6 @@ impl ScoreboardView {
                 .child(
                     Button::new("stop")
                         .small()
-                        .ghost()
                         .label("Stop")
                         .on_click(move |_, _, _| stop.stop_tracking(n, true)),
                 ),
@@ -459,71 +520,91 @@ impl Render for ScoreboardView {
                 let _ = hub.with(n, |b| f(b, d));
             }
         };
-        let act = |id: &'static str, label: &'static str, f: fn(&mut Board)| {
+        let act = |id: &'static str, icon: &str, label: &'static str, f: fn(&mut Board)| {
             let hub = self.hub.clone();
-            Button::new(id).small().label(label).on_click(move |_, _, _| {
-                let _ = hub.with(n, f);
-            })
+            Button::new(id)
+                .small()
+                .w_full()
+                .icon(ui::icon(icon))
+                .label(label)
+                .on_click(move |_, _, _| {
+                    let _ = hub.with(n, f);
+                })
         };
         let players = teams[0].players.len() as i64;
+        let field = |input: &Entity<InputState>| div().w_full().child(Input::new(input).small());
         v_flex()
             .gap_3()
-            .p_3()
             .children(self.tracking(cx))
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.phase).small()))
-                    .child(div().flex_1().child(Input::new(&self.round).small()))
-                    .child(ui::stepper(
-                        "bo",
-                        "Best of",
-                        best_of,
-                        step(|b, d| b.sb.set_best_of(b.sb.best_of + d * 2 - (b.sb.best_of == 0 && d > 0) as i64)),
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(ui::stepper(
-                        "s1",
-                        "Score",
-                        score[0],
-                        step(|b, d| b.sb.set_score(0, b.sb.score[0] + d)),
-                    ))
-                    .child(ui::stepper("s2", "", score[1], step(|b, d| b.sb.set_score(1, b.sb.score[1] + d))))
-                    .child(act("swap", "Swap", |b| b.sb.swap_teams()))
-                    .child(act("reset", "Reset score", |b| (0..2).for_each(|t| b.sb.set_score(t, 0))))
-                    .child(act("clear", "Clear all", |b| {
-                        b.sb.clear_all(false);
-                        b.clear_set();
-                    }))
-                    .child(ui::stepper(
-                        "ppt",
-                        "Players",
-                        players,
-                        step(|b, d| b.sb.set_players_per_team((b.sb.teams[0].players.len() as i64 + d).max(1) as usize)),
-                    ))
+                    .gap_4()
                     .child(ui::stepper(
                         "cpp",
-                        "Characters",
+                        "Characters per player",
                         characters,
                         step(|b, d| b.sb.set_characters_per_player((b.sb.characters as i64 + d).max(1) as usize)),
+                    ))
+                    .child(ui::stepper(
+                        "ppt",
+                        "Players per team",
+                        players,
+                        step(|b, d| b.sb.set_players_per_team((b.sb.teams[0].players.len() as i64 + d).max(1) as usize)),
                     )),
             )
-            .child(self.games.clone())
             .child(
                 h_flex()
-                    .gap_3()
+                    .gap_4()
                     .items_start()
-                    .child(self.team(0, teams[0].losers, cx))
-                    .child(self.team(1, teams[1].losers, cx)),
+                    .child(self.team(0, &teams[0], cx))
+                    .child(
+                        ui::group("SCORE", cx)
+                            .w(px(264.))
+                            .flex_none()
+                            .items_center()
+                            .gap_1p5()
+                            .child(ui::caption("PHASE"))
+                            .child(field(&self.phase))
+                            .child(ui::caption("MATCH"))
+                            .child(field(&self.round))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(ui::caption("BEST OF"))
+                                    .child(div().w(px(76.)).flex().child(ui::spin(
+                                        "bo",
+                                        best_of,
+                                        step(|b, d| b.sb.set_best_of(b.sb.best_of + d * 2 - (b.sb.best_of == 0 && d > 0) as i64)),
+                                    ))),
+                            )
+                            .child(ui::caption("SCORE"))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .child(ui::spin("s1", score[0], step(|b, d| b.sb.set_score(0, b.sb.score[0] + d))).big())
+                                    .child(ui::spin("s2", score[1], step(|b, d| b.sb.set_score(1, b.sb.score[1] + d))).big()),
+                            )
+                            .child(act("reset", "undo", "RESET SCORE", |b| (0..2).for_each(|t| b.sb.set_score(t, 0))))
+                            .child(act("swap", "swap", "SWAP TEAMS", |b| b.sb.swap_teams()))
+                            .child(act("clear", "cancel", "CLEAR ALL", |b| {
+                                b.sb.clear_all(false);
+                                b.clear_set();
+                            }))
+                            .child(
+                                Button::new("games")
+                                    .small()
+                                    .w_full()
+                                    .icon(ui::icon("list"))
+                                    .label("Games")
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.show_games = !v.show_games;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(self.team(1, &teams[1], cx)),
             )
-            .child(
-                Label::new(format!("Scoreboard {}", self.n))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
-            )
+            .when(self.show_games, |c| c.child(self.games.clone()))
     }
 }
