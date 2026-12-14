@@ -616,6 +616,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lightspeed-startgg"
+version = "0.1.0"
+dependencies = [
+ "lightspeed-core",
+ "log",
+ "parking_lot",
+ "reqwest",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

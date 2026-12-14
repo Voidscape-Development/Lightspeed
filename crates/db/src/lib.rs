@@ -14,8 +14,18 @@ use std::{fs, path::Path, path::PathBuf};
 use tokio::sync::broadcast;
 
 /// The columns saved from a player (everything but id and tag).
-pub const FIELDS: [&str; 10] =
-    ["prefix", "gamerTag", "name", "twitter", "socials", "country_code", "state_code", "mains", "pronoun", "custom_textbox"];
+pub const FIELDS: [&str; 10] = [
+    "prefix",
+    "gamerTag",
+    "name",
+    "twitter",
+    "socials",
+    "country_code",
+    "state_code",
+    "mains",
+    "pronoun",
+    "custom_textbox",
+];
 /// Saved as JSON, the others as text.
 const JSON_FIELDS: [&str; 2] = ["socials", "mains"];
 
@@ -30,11 +40,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS ix_players_tag ON players (tag);
 /// The key a player is saved under: prefix + gamerTag, or just gamerTag.
 pub fn make_tag(prefix: Option<&str>, gamer_tag: Option<&str>) -> String {
     let (prefix, tag) = (prefix.unwrap_or("").trim(), gamer_tag.unwrap_or("").trim());
-    if prefix.is_empty() { tag.to_owned() } else { format!("{prefix} {tag}") }
+    if prefix.is_empty() {
+        tag.to_owned()
+    } else {
+        format!("{prefix} {tag}")
+    }
 }
 
 pub fn tag_of(player: &Object) -> String {
-    make_tag(player.get("prefix").and_then(Value::as_str), player.get("gamerTag").and_then(Value::as_str))
+    make_tag(
+        player.get("prefix").and_then(Value::as_str),
+        player.get("gamerTag").and_then(Value::as_str),
+    )
 }
 
 pub struct PlayerDb {
@@ -57,7 +74,12 @@ impl PlayerDb {
         let conn = Connection::open(&path)?;
         conn.execute_batch(SCHEMA)?;
         add_missing_columns(&conn)?;
-        let db = PlayerDb { players: RwLock::new(read_rows(&conn)?), conn: Mutex::new(conn), updated: broadcast::channel(16).0, path };
+        let db = PlayerDb {
+            players: RwLock::new(read_rows(&conn)?),
+            conn: Mutex::new(conn),
+            updated: broadcast::channel(16).0,
+            path,
+        };
         if db.players.read().is_empty() {
             db.migrate_legacy();
         }
@@ -81,7 +103,10 @@ impl PlayerDb {
                 self.save();
                 let mut backup = legacy.with_extension("json.bak");
                 if backup.exists() {
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
                     backup = legacy.with_extension(format!("json.{now}.bak"));
                 }
                 let _ = fs::rename(&legacy, backup);
@@ -120,7 +145,11 @@ impl PlayerDb {
     /// The first player whose gamerTag is `tag`, ignoring case.
     pub fn get_by_gamer_tag(&self, tag: &str) -> Option<Object> {
         let tag = tag.to_lowercase();
-        self.players.read().values().find(|p| p.get("gamerTag").and_then(Value::as_str).is_some_and(|g| g.to_lowercase() == tag)).cloned()
+        self.players
+            .read()
+            .values()
+            .find(|p| p.get("gamerTag").and_then(Value::as_str).is_some_and(|g| g.to_lowercase() == tag))
+            .cloned()
     }
 
     pub fn snapshot(&self) -> IndexMap<String, Object> {
@@ -151,7 +180,12 @@ impl PlayerDb {
                     *entry = player;
                 }
                 None => {
-                    for mains in player.get_mut("mains").and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
+                    for mains in player
+                        .get_mut("mains")
+                        .and_then(Value::as_object_mut)
+                        .into_iter()
+                        .flat_map(|m| m.values_mut())
+                    {
                         for main in mains.as_array_mut().into_iter().flatten().filter_map(Value::as_array_mut) {
                             if main.len() == 1 {
                                 main.push(0.into());
@@ -164,13 +198,19 @@ impl PlayerDb {
                     let mut mains = entry.get("mains").and_then(Value::as_object).cloned().unwrap_or_default();
                     for (game, list) in player.get("mains").and_then(Value::as_object).cloned().unwrap_or_default() {
                         let known = mains.get(&game).and_then(Value::as_array).cloned().unwrap_or_default();
-                        let list: Vec<Value> = list.as_array().cloned().unwrap_or_default().into_iter().map(|mut main| {
-                            if let Some(m) = main.as_array_mut().filter(|m| m.len() == 1) {
-                                let skin = known.iter().find(|k| k.get(0) == m.first()).and_then(|k| k.get(1).cloned());
-                                m.push(skin.unwrap_or(0.into()));
-                            }
-                            main
-                        }).collect();
+                        let list: Vec<Value> = list
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|mut main| {
+                                if let Some(m) = main.as_array_mut().filter(|m| m.len() == 1) {
+                                    let skin = known.iter().find(|k| k.get(0) == m.first()).and_then(|k| k.get(1).cloned());
+                                    m.push(skin.unwrap_or(0.into()));
+                                }
+                                main
+                            })
+                            .collect();
                         mains.insert(game, list.into());
                     }
                     let (saved, new) = (socials::get(entry), socials::get(&player));
@@ -240,7 +280,11 @@ impl PlayerDb {
     }
 
     pub fn export_json(&self, path: &Path) -> Result<()> {
-        let list: Vec<Object> = self.snapshot().into_values().map(|p| p.into_iter().filter(|(k, _)| FIELDS.contains(&k.as_str())).collect()).collect();
+        let list: Vec<Object> = self
+            .snapshot()
+            .into_values()
+            .map(|p| p.into_iter().filter(|(k, _)| FIELDS.contains(&k.as_str())).collect())
+            .collect();
         Ok(fs::write(path, serde_json::to_vec_pretty(&list)?)?)
     }
 
@@ -262,7 +306,10 @@ impl PlayerDb {
 }
 
 fn add_missing_columns(conn: &Connection) -> Result<()> {
-    let existing: Vec<String> = conn.prepare("PRAGMA table_info(players)")?.query_map([], |r| r.get(1))?.collect::<Result<_, _>>()?;
+    let existing: Vec<String> = conn
+        .prepare("PRAGMA table_info(players)")?
+        .query_map([], |r| r.get(1))?
+        .collect::<Result<_, _>>()?;
     for field in FIELDS.iter().filter(|f| !existing.iter().any(|e| e == *f)) {
         let ty = if JSON_FIELDS.contains(field) { "JSON" } else { "VARCHAR" };
         conn.execute(&format!(r#"ALTER TABLE players ADD COLUMN "{field}" {ty}"#), [])?;
@@ -280,8 +327,14 @@ fn read_rows(conn: &Connection) -> Result<IndexMap<String, Object>> {
     let rows = stmt.query_map([], |row| {
         let mut player = Object::new();
         for (i, field) in FIELDS.iter().enumerate() {
-            let Some(text) = row.get::<_, Option<String>>(i + 1)? else { continue };
-            let value = if JSON_FIELDS.contains(field) { serde_json::from_str(&text).unwrap_or(Value::Null) } else { text.into() };
+            let Some(text) = row.get::<_, Option<String>>(i + 1)? else {
+                continue;
+            };
+            let value = if JSON_FIELDS.contains(field) {
+                serde_json::from_str(&text).unwrap_or(Value::Null)
+            } else {
+                text.into()
+            };
             if !value.is_null() {
                 player.insert(field.to_string(), value);
             }
@@ -308,7 +361,9 @@ fn write_rows(conn: &mut Connection, players: &IndexMap<String, Object>) -> Resu
             .iter()
             .map(|f| match player.get(*f) {
                 None | Some(Value::Null) => (*f == "gamerTag").then(String::new),
-                Some(Value::String(s)) if JSON_FIELDS.contains(f) => Some(serde_json::from_str::<Value>(s).map(|v| v.to_string()).unwrap_or("{}".into())),
+                Some(Value::String(s)) if JSON_FIELDS.contains(f) => {
+                    Some(serde_json::from_str::<Value>(s).map(|v| v.to_string()).unwrap_or("{}".into()))
+                }
                 Some(v) if JSON_FIELDS.contains(f) => Some(v.to_string()),
                 Some(v) => Some(py_str(v)),
             })
@@ -318,10 +373,16 @@ fn write_rows(conn: &mut Connection, players: &IndexMap<String, Object>) -> Resu
         if saved.contains_key(tag) {
             params.push(Some(tag.clone()));
             params.insert(0, Some(row_tag));
-            tx.execute(&format!(r#"UPDATE players SET tag = ?, {sets} WHERE tag = ?"#), params_from_iter(params))?;
+            tx.execute(
+                &format!(r#"UPDATE players SET tag = ?, {sets} WHERE tag = ?"#),
+                params_from_iter(params),
+            )?;
         } else {
             params.insert(0, Some(row_tag));
-            tx.execute(&format!("INSERT INTO players (tag, {}) VALUES (?{})", columns(), ", ?".repeat(FIELDS.len())), params_from_iter(params))?;
+            tx.execute(
+                &format!("INSERT INTO players (tag, {}) VALUES (?{})", columns(), ", ?".repeat(FIELDS.len())),
+                params_from_iter(params),
+            )?;
         }
     }
     Ok(tx.commit()?)
@@ -340,7 +401,10 @@ fn read_json(path: &Path) -> Result<Vec<Object>> {
                 return None;
             }
             if let Some(Value::String(mains)) = p.get("mains") {
-                p.insert("mains".into(), serde_json::from_str(mains).unwrap_or_else(|_| Value::Object(Object::new())));
+                p.insert(
+                    "mains".into(),
+                    serde_json::from_str(mains).unwrap_or_else(|_| Value::Object(Object::new())),
+                );
             }
             socials::normalize(&mut p);
             Some(p)
@@ -361,17 +425,31 @@ mod tests {
     fn saves_merges_and_reloads() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("players.db");
-        fs::write(dir.path().join("local_players.json"), r#"[{"prefix": "T ", "gamerTag": "Beast", "mains": "{\"ssbu\": [[\"mario\", 2]]}"}]"#).unwrap();
+        fs::write(
+            dir.path().join("local_players.json"),
+            r#"[{"prefix": "T ", "gamerTag": "Beast", "mains": "{\"ssbu\": [[\"mario\", 2]]}"}]"#,
+        )
+        .unwrap();
         let db = PlayerDb::open(&path).unwrap();
         assert_eq!(db.get("T Beast").unwrap()["mains"], json!({"ssbu": [["mario", 2]]}));
         assert!(dir.path().join("local_players.json.bak").exists());
 
-        db.add_players(vec![p(json!({"prefix": "T", "gamerTag": "Beast", "mains": {"ssbu": [["mario"]]}, "twitter": "b", "seed": 3}))], false, false);
+        db.add_players(
+            vec![p(
+                json!({"prefix": "T", "gamerTag": "Beast", "mains": {"ssbu": [["mario"]]}, "twitter": "b", "seed": 3}),
+            )],
+            false,
+            false,
+        );
         let beast = db.get("T Beast").unwrap();
         assert_eq!(beast["mains"], json!({"ssbu": [["mario", 2]]}));
         assert_eq!(beast["socials"], json!({"twitter": "b"}));
 
-        assert_eq!(db.update_player(Some("T Beast"), p(json!({"prefix": "", "gamerTag": " Beast "}))).as_deref(), Some("Beast"));
+        assert_eq!(
+            db.update_player(Some("T Beast"), p(json!({"prefix": "", "gamerTag": " Beast "})))
+                .as_deref(),
+            Some("Beast")
+        );
         db.add_players(vec![p(json!({"gamerTag": "Other", "country_code": "US"}))], false, false);
         assert_eq!(db.update_player(Some("Other"), p(json!({"gamerTag": "Beast"}))), None);
 

@@ -90,7 +90,11 @@ pub fn diff_states(
 
     let Diff { changes, whole, .. } = d;
     if whole.is_empty() {
-        return if every_change { (Some(changes.clone()), changes) } else { (None, changes) };
+        return if every_change {
+            (Some(changes.clone()), changes)
+        } else {
+            (None, changes)
+        };
     }
     // From the end, where an object comes before the objects in it
     let mut parts = vec![];
@@ -100,7 +104,12 @@ pub fn diff_states(
             continue; // in an object that's sent whole itself
         }
         parts.push(changes[end..position].to_vec());
-        parts.push(vec![Change { path, action: Action::Changed, old: Value::Null, new: value }]);
+        parts.push(vec![Change {
+            path,
+            action: Action::Changed,
+            old: Value::Null,
+            new: value,
+        }]);
         position = start;
     }
     parts.push(changes[..position].to_vec());
@@ -116,13 +125,19 @@ fn join(path: &[String], key: &str) -> Path {
 
 impl Diff {
     fn push(&mut self, path: Path, action: Action, old: &Value, new: &Value) -> usize {
-        self.changes.push(Change { path, action, old: old.clone(), new: new.clone() });
+        self.changes.push(Change {
+            path,
+            action,
+            old: old.clone(),
+            new: new.clone(),
+        });
         1
     }
 
     fn finish(&mut self, start: usize, count: usize, path: &[String], new: &Object) -> usize {
         if self.max_delta.is_some_and(|m| count > m) && !path.is_empty() {
-            self.whole.push((start, self.changes.len(), path.to_vec(), Value::Object(new.clone())));
+            self.whole
+                .push((start, self.changes.len(), path.to_vec(), Value::Object(new.clone())));
             return 1;
         }
         count
@@ -209,8 +224,8 @@ pub fn apply_delta(state: &mut Object, delta: &[Change]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use Action::*;
+    use serde_json::json;
 
     fn o(v: Value) -> Object {
         v.as_object().unwrap().clone()
@@ -235,7 +250,14 @@ mod tests {
         let new = json!({"a": {"x": 2, "y": {"z": "s", "w": null}, "added": {"k": 1}}, "b": [1, 2, 3], "n": 0});
         assert_eq!(
             changes(old.clone(), new.clone(), &[]),
-            ch(&[("a.gone", Removed), ("a.x", Changed), ("a.y.w", Added), ("a.added", Added), ("b", Changed), ("n", Changed)])
+            ch(&[
+                ("a.gone", Removed),
+                ("a.x", Changed),
+                ("a.y.w", Added),
+                ("a.added", Added),
+                ("b", Changed),
+                ("n", Changed)
+            ])
         );
         let (c, _) = diff_states(&o(old), &o(new), &[], None, true);
         assert_eq!(c.unwrap()[0].old, json!({"k": 1}));
@@ -243,8 +265,16 @@ mod tests {
 
     #[test]
     fn types_differ() {
-        for (a, b) in [(json!(1), json!(1.0)), (json!(1), json!(true)), (json!(0), json!(false)), (json!(1.0), json!(true))] {
-            assert_eq!(changes(json!({"k": {"v": a}}), json!({"k": {"v": b}}), &[]), ch(&[("k.v", Changed)]));
+        for (a, b) in [
+            (json!(1), json!(1.0)),
+            (json!(1), json!(true)),
+            (json!(0), json!(false)),
+            (json!(1.0), json!(true)),
+        ] {
+            assert_eq!(
+                changes(json!({"k": {"v": a}}), json!({"k": {"v": b}}), &[]),
+                ch(&[("k.v", Changed)])
+            );
             assert_eq!(changes(json!({"k": [a]}), json!({"k": [b]}), &[]), ch(&[("k", Changed)]));
         }
         assert_eq!(changes(json!({"k": 1}), json!({"k": null}), &[]), ch(&[("k", Changed)]));
@@ -266,7 +296,10 @@ mod tests {
             );
         }
         assert!(changes(old, new, &["nope.k", "b.k", "c.k.j"]).is_empty());
-        assert_eq!(changes(json!({"a": null}), json!({"a": {"b": {"c": 1}}}), &["a.b.c"]), ch(&[("a", Changed)]));
+        assert_eq!(
+            changes(json!({"a": null}), json!({"a": {"b": {"c": 1}}}), &["a.b.c"]),
+            ch(&[("a", Changed)])
+        );
         assert_eq!(changes(json!({}), json!({"a": {"b": {"c": 1}}}), &["a.b.c"]), ch(&[("a", Added)]));
         assert_eq!(changes(json!({"a": {"b": {"c": 1}}}), json!({}), &["a.b.c"]), ch(&[("a", Removed)]));
     }
@@ -332,7 +365,16 @@ mod tests {
         if x < 0.5 {
             return Value::Array((0..r.upto(3)).map(|_| random_value(r, depth + 1)).collect());
         }
-        r.pick(&[json!(null), json!(0), json!(1), json!(1.0), json!(true), json!("s"), json!(""), json!(2.5)])
+        r.pick(&[
+            json!(null),
+            json!(0),
+            json!(1),
+            json!(1.0),
+            json!(true),
+            json!("s"),
+            json!(""),
+            json!(2.5),
+        ])
     }
 
     #[test]
@@ -347,7 +389,11 @@ mod tests {
                 let mut p = vec![r.pick(&["score", "game", "x", "new"]).to_string()];
                 p.extend((0..r.upto(3)).map(|_| r.pick(&KEYS).to_string()));
                 let key = p.join(".");
-                if r.next() < 0.8 { deep_set(&mut new, &key, random_value(&mut r, 1)) } else { deep_unset(&mut new, &key) }
+                if r.next() < 0.8 {
+                    deep_set(&mut new, &key, random_value(&mut r, 1))
+                } else {
+                    deep_unset(&mut new, &key)
+                }
                 ps.push(p);
             }
             let limit = r.pick(&[None, Some(1), Some(3), Some(100)]);

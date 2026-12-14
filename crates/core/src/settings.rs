@@ -22,21 +22,30 @@ impl Settings {
     pub fn load(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         let first_launch = !path.is_file();
-        let mut s = Settings { path, settings: Default::default(), save_disabled: false, load_error: None, first_launch };
+        let mut s = Settings {
+            path,
+            settings: Default::default(),
+            save_disabled: false,
+            load_error: None,
+            first_launch,
+        };
         if first_launch {
             s.save();
             return s;
         }
-        let read = fs::read(&s.path).map_err(|e| (e.to_string(), true)).and_then(|bytes| {
-            match serde_json::from_slice::<Value>(&bytes) {
+        let read = fs::read(&s.path)
+            .map_err(|e| (e.to_string(), true))
+            .and_then(|bytes| match serde_json::from_slice::<Value>(&bytes) {
                 Ok(Value::Object(map)) => Ok(map),
                 Ok(_) => Err(("Expected an object".to_owned(), false)),
                 Err(e) => Err((e.to_string(), false)),
-            }
-        });
+            });
         match read {
             Ok(mut map) => {
-                let removed: Vec<_> = REMOVED_KEYS.iter().filter(|k| deep_get(&map, k).is_some_and(|v| !v.is_null())).collect();
+                let removed: Vec<_> = REMOVED_KEYS
+                    .iter()
+                    .filter(|k| deep_get(&map, k).is_some_and(|v| !v.is_null()))
+                    .collect();
                 removed.iter().for_each(|k| deep_unset(&mut map, k));
                 *s.settings.write() = map;
                 if !removed.is_empty() {
@@ -47,7 +56,12 @@ impl Settings {
             Err((e, unreadable)) => {
                 let mut error = format!("{}\n\n{e}\n\n", s.path.display());
                 match (!unreadable).then(|| s.keep_broken()).flatten() {
-                    Some(kept) => error += &format!("The file was kept as {}. HyperDrive starts with its default settings.", kept.display()),
+                    Some(kept) => {
+                        error += &format!(
+                            "The file was kept as {}. HyperDrive starts with its default settings.",
+                            kept.display()
+                        )
+                    }
                     None => {
                         s.save_disabled = true;
                         error += "The file was left as it is: HyperDrive starts with its default settings, and the changes made to them won't be saved.";
@@ -63,8 +77,13 @@ impl Settings {
     /// Moves a broken settings.json aside, keeping earlier broken copies.
     fn keep_broken(&self) -> Option<PathBuf> {
         let base = format!("{}.broken", self.path.display());
-        let dest = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}.{n}") }).map(PathBuf::from).find(|p| !p.exists())?;
-        fs::rename(&self.path, &dest).map_err(|e| log::error!("Couldn't move settings to {}: {e}", dest.display())).ok()?;
+        let dest = (1..)
+            .map(|n| if n == 1 { base.clone() } else { format!("{base}.{n}") })
+            .map(PathBuf::from)
+            .find(|p| !p.exists())?;
+        fs::rename(&self.path, &dest)
+            .map_err(|e| log::error!("Couldn't move settings to {}: {e}", dest.display()))
+            .ok()?;
         Some(dest)
     }
 

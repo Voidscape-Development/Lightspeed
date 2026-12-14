@@ -77,7 +77,11 @@ impl StateManager {
             load_error: Default::default(),
         });
         let _ = fs::create_dir_all(&sm.out_dir);
-        if sm.json_path().is_file() { sm.load() } else { sm.export_json(&sm.inner.lock()) }
+        if sm.json_path().is_file() {
+            sm.load()
+        } else {
+            sm.export_json(&sm.inner.lock())
+        }
         sm
     }
 
@@ -185,12 +189,18 @@ impl StateManager {
     }
 
     fn check_watchdog(&self, inner: &mut Inner) {
-        let timeout = self.settings.get_f64("general.statemanager_block_timeout", DEFAULT_BLOCK_WATCHDOG_SECS);
+        let timeout = self
+            .settings
+            .get_f64("general.statemanager_block_timeout", DEFAULT_BLOCK_WATCHDOG_SECS);
         if let Some(since) = inner.blocked_since
             && timeout > 0.0
             && since.elapsed().as_secs_f64() > timeout
         {
-            log::error!("Saving stuck blocked ({}) for {:.1}s: forcing a save", inner.save_blocked, since.elapsed().as_secs_f64());
+            log::error!(
+                "Saving stuck blocked ({}) for {:.1}s: forcing a save",
+                inner.save_blocked,
+                since.elapsed().as_secs_f64()
+            );
             inner.save_blocked = 0;
             inner.blocked_since = None;
             self.save(inner);
@@ -304,7 +314,11 @@ impl StateManager {
             None => fs::write(&dest, py_str(value)),
             Some(local) if local.starts_with("./") => {
                 let _ = fs::remove_file(&dest);
-                if FsPath::new(local).exists() { fs::copy(local, &dest).map(drop) } else { Ok(()) }
+                if FsPath::new(local).exists() {
+                    fs::copy(local, &dest).map(drop)
+                } else {
+                    Ok(())
+                }
             }
             Some(url) => {
                 let _ = fs::remove_file(&dest);
@@ -323,7 +337,9 @@ impl StateManager {
             return;
         }
         match value {
-            Value::Object(map) => map.iter().for_each(|(k, v)| self.remove_files(&format!("{path}/{}", k.replace('/', "_")), v)),
+            Value::Object(map) => map
+                .iter()
+                .for_each(|(k, v)| self.remove_files(&format!("{path}/{}", k.replace('/', "_")), v)),
             Value::Null => {}
             v => {
                 let _ = fs::remove_file(self.out_dir.join(file_name(path, v).unwrap()));
@@ -337,7 +353,9 @@ impl StateManager {
 }
 
 fn excluded(path: &str) -> bool {
-    EXPORT_EXCLUDED.iter().any(|e| path == *e || path.strip_prefix(e).is_some_and(|r| r.starts_with('/')))
+    EXPORT_EXCLUDED
+        .iter()
+        .any(|e| path == *e || path.strip_prefix(e).is_some_and(|r| r.starts_with('/')))
 }
 
 /// Exported as a file of its own type (copied or downloaded) instead of text.
@@ -356,7 +374,11 @@ fn file_name(path: &str, value: &Value) -> Option<String> {
 
 fn download_image(url: &str, dest: &FsPath) {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let response = reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build()?.get(url).send()?;
+        let response = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()?
+            .get(url)
+            .send()?;
         if !response.status().is_success() {
             return Ok(());
         }
@@ -394,7 +416,9 @@ mod tests {
             sm.set("score.1.best_of", 3);
             sm.set("list", json!(["a", 1.0, true]));
         }
-        let StateEvent::Update(update) = rx.try_recv().unwrap() else { panic!() };
+        let StateEvent::Update(update) = rx.try_recv().unwrap() else {
+            panic!()
+        };
         assert_eq!(update["delta_index"], 1);
         assert_eq!(update["delta"].as_array().unwrap().len(), 2);
         let out = dir.path().join("out");
@@ -404,15 +428,22 @@ mod tests {
         let _block = sm.save_block();
         sm.unset("score.1.team");
         drop(_block);
-        let StateEvent::Update(update) = rx.try_recv().unwrap() else { panic!() };
-        assert_eq!(update["delta"], json!([{"path": ["score", "1", "team"], "action": "dictionary_item_removed"}]));
+        let StateEvent::Update(update) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            update["delta"],
+            json!([{"path": ["score", "1", "team"], "action": "dictionary_item_removed"}])
+        );
         assert!(!out.join("score/1/team").exists());
 
         // Debounced: several sets, one save
         sm.set("a", 1);
         sm.set("b", 2);
         std::thread::sleep(SAVE_DEBOUNCE * 4);
-        let StateEvent::Update(update) = rx.try_recv().unwrap() else { panic!() };
+        let StateEvent::Update(update) = rx.try_recv().unwrap() else {
+            panic!()
+        };
         assert_eq!(update["delta_index"], 3);
         assert!(rx.try_recv().is_err());
 

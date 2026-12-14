@@ -17,7 +17,9 @@ pub struct Paths {
 
 impl Paths {
     pub fn from_cwd() -> Self {
-        Paths { root: std::env::current_dir().unwrap_or_default() }
+        Paths {
+            root: std::env::current_dir().unwrap_or_default(),
+        }
     }
     pub fn user_data(&self) -> PathBuf {
         self.root.join("user_data")

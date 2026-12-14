@@ -27,10 +27,16 @@ fn handle(value: Option<&Value>) -> String {
 }
 
 pub fn label(platform: &str) -> String {
-    PLATFORMS.iter().find(|p| p.0 == platform).map(|p| p.1.to_owned()).unwrap_or_else(|| {
-        let mut c = platform.chars();
-        c.next().map(|f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect()).unwrap_or_default()
-    })
+    PLATFORMS
+        .iter()
+        .find(|p| p.0 == platform)
+        .map(|p| p.1.to_owned())
+        .unwrap_or_else(|| {
+            let mut c = platform.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect())
+                .unwrap_or_default()
+        })
 }
 
 /// The profile URL of a handle, or None when the platform has none.
@@ -49,7 +55,10 @@ pub fn clean(socials: Option<&Value>) -> Object {
             cleaned.insert(platform, h.into());
         }
     }
-    let mut ordered: Object = PLATFORMS.iter().filter_map(|p| cleaned.shift_remove(p.0).map(|h| (p.0.to_owned(), h))).collect();
+    let mut ordered: Object = PLATFORMS
+        .iter()
+        .filter_map(|p| cleaned.shift_remove(p.0).map(|h| (p.0.to_owned(), h)))
+        .collect();
     ordered.extend(cleaned);
     ordered
 }
@@ -112,8 +121,14 @@ mod tests {
             {"type": "MIXER", "externalUsername": "old"},
             {"type": "TWITTER", "externalUsername": "second"},
         ])));
-        assert_eq!(Value::Object(s), json!({"twitter": "beast", "twitch": "beasttv", "discord": "beast#1"}));
-        let mut p = json!({"twitter": "", "socials": {"twitter": "x", "Kick": " k "}}).as_object().unwrap().clone();
+        assert_eq!(
+            Value::Object(s),
+            json!({"twitter": "beast", "twitch": "beasttv", "discord": "beast#1"})
+        );
+        let mut p = json!({"twitter": "", "socials": {"twitter": "x", "Kick": " k "}})
+            .as_object()
+            .unwrap()
+            .clone();
         normalize(&mut p);
         assert_eq!(Value::Object(p), json!({"twitter": "", "socials": {"kick": "k"}}));
         assert_eq!(url("twitch", "@me").as_deref(), Some("https://twitch.tv/me"));
