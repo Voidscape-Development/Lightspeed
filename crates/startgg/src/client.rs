@@ -163,7 +163,7 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub json: Option<Value>,
-    pub params: Vec<(String, String)>,
+    pub params: Object,
     pub retries: u32,
     pub timeout: Option<Duration>,
 }
@@ -175,7 +175,7 @@ impl Request {
             url: url.into(),
             headers: vec![],
             json: None,
-            params: vec![],
+            params: Object::new(),
             retries: 5,
             timeout: None,
         }
@@ -194,8 +194,8 @@ impl Request {
         self.headers.push((name.into(), value.into()));
         self
     }
-    pub fn param(mut self, name: &str, value: impl ToString) -> Self {
-        self.params.push((name.into(), value.to_string()));
+    pub fn param(mut self, name: &str, value: impl Into<Value>) -> Self {
+        self.params.insert(name.into(), value.into());
         self
     }
     pub fn retries(mut self, retries: u32) -> Self {
@@ -260,7 +260,12 @@ impl Transport for HttpTransport {
             Method::Post => self.0.post(&r.url),
         }
         .timeout(timeout)
-        .query(&r.params);
+        .query(
+            &r.params
+                .iter()
+                .map(|(k, v)| (k, v.as_str().map(String::from).unwrap_or(v.to_string())))
+                .collect::<Vec<_>>(),
+        );
         for (k, v) in &r.headers {
             builder = builder.header(k, v);
         }
@@ -429,23 +434,26 @@ where
     if total == 1 || cancelled() {
         return Ok(vec![first]);
     }
-    let next = AtomicUsize::new(0);
     let rest: Vec<u64> = (2..=total).collect();
-    let results: Vec<Mutex<Option<Result<Object>>>> = rest.iter().map(|_| Mutex::new(None)).collect();
+    let mut pages = vec![first];
+    pages.extend(par_map(&rest, 4, |p| fetch(*p)).into_iter().collect::<Result<Vec<_>>>()?);
+    Ok(pages)
+}
+
+/// `items.map(f)` on `workers` threads, results in the items' order.
+pub fn par_map<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let results: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|s| {
-        for _ in 0..4.min(rest.len()) {
+        for _ in 0..workers.min(items.len()) {
             s.spawn(|| {
-                while let Some(&page) = rest.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    *results[(page - 2) as usize].lock() = Some(fetch(page));
+                while let Some(i) = Some(next.fetch_add(1, Ordering::Relaxed)).filter(|i| *i < items.len()) {
+                    *results[i].lock() = Some(f(&items[i]));
                 }
             });
         }
     });
-    let mut pages = vec![first];
-    for r in results {
-        pages.push(r.into_inner().expect("fetched")?);
-    }
-    Ok(pages)
+    results.into_iter().map(|r| r.into_inner().expect("done")).collect()
 }
 
 #[cfg(test)]

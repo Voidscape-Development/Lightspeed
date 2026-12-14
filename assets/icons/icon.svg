@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>HyperDrive</title>
+  <!-- Two forward chevrons: the dash input (forward, forward) -->
+  <rect width="256" height="256" rx="40" fill="#111214"/>
+  <g transform="translate(-10 0)">
+    <path d="M56 64 H100 L150 128 L100 192 H56 L106 128 Z" fill="#F4F4F2"/>
+    <path d="M126 64 H170 L220 128 L170 192 H126 L176 128 Z" fill="#FFB800"/>
+  </g>
+</svg>

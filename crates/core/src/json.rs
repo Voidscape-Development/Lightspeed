@@ -140,6 +140,80 @@ fn py_str_repr(s: &str) -> String {
     out
 }
 
+static NULL: Value = Value::Null;
+
+/// Python-style reading of start.gg's answers: missing is Null, and values
+/// are tested for truth the way Python does.
+pub trait ValueExt {
+    /// The value at a dotted path, Null when anything on the way is missing.
+    fn at(&self, path: &str) -> &Value;
+    /// Python's truth: null, false, 0, "", [] and {} are false.
+    fn truthy(&self) -> bool;
+    /// The text, or "" for anything that isn't text.
+    fn text(&self) -> &str;
+    /// Python's `str()` of it ("None" for null): how ids are compared.
+    fn id_str(&self) -> String;
+    /// The items that aren't null if it's a list.
+    fn items(&self) -> Vec<&Value>;
+    /// `self` if truthy, else `other` (Python's `or`).
+    fn or<'a>(&'a self, other: &'a Value) -> &'a Value;
+}
+
+impl ValueExt for Value {
+    fn at(&self, path: &str) -> &Value {
+        path.split('.').try_fold(self, |v, k| v.as_object()?.get(k)).unwrap_or(&NULL)
+    }
+    fn truthy(&self) -> bool {
+        match self {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => n.as_f64() != Some(0.0),
+            Value::String(s) => !s.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            Value::Object(o) => !o.is_empty(),
+        }
+    }
+    fn text(&self) -> &str {
+        self.as_str().unwrap_or("")
+    }
+    fn id_str(&self) -> String {
+        py_str(self)
+    }
+    fn items(&self) -> Vec<&Value> {
+        self.as_array()
+            .map(|a| a.iter().filter(|v| !v.is_null()).collect())
+            .unwrap_or_default()
+    }
+    fn or<'a>(&'a self, other: &'a Value) -> &'a Value {
+        if self.truthy() { self } else { other }
+    }
+}
+
+/// The items of `values` counted, most common first, ties in first-seen
+/// order (Python's `Counter.most_common()`).
+pub fn most_common<T: PartialEq>(values: impl IntoIterator<Item = T>) -> Vec<(T, usize)> {
+    let mut counts: Vec<(T, usize)> = vec![];
+    for v in values {
+        match counts.iter_mut().find(|(c, _)| *c == v) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((v, 1)),
+        }
+    }
+    counts.sort_by_key(|c| std::cmp::Reverse(c.1));
+    counts
+}
+
+/// The value at a dotted path, None when a key is missing or a parent isn't
+/// an object (Python's `deep_get` with a default).
+pub fn get_path<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split('.').try_fold(v, |v, k| v.as_object()?.get(k))
+}
+
+/// `deep_get(v, path, default)`: the value, or `default` when it's missing.
+pub fn get_or(v: &Value, path: &str, default: Value) -> Value {
+    get_path(v, path).cloned().unwrap_or(default)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

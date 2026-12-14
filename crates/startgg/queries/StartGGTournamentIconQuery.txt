@@ -1,0 +1,12 @@
+
+                        query TournamentIconQuery($eventSlug: String!) {
+                            event(slug: $eventSlug) {
+                                tournament{
+                                    images(type: "profile") {
+                                        type
+                                        url
+                                    }
+                                }
+                            }
+                        }
+                    

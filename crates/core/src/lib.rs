@@ -1,9 +1,13 @@
 //! Lightspeed's core: the program state, its deltas, and the settings.
 
+pub mod countries;
 pub mod diff;
 pub mod json;
+pub mod placement;
 pub mod settings;
+pub mod socials;
 pub mod state;
+pub mod terms;
 
 pub use settings::Settings;
 pub use state::{StateEvent, StateManager};

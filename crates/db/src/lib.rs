@@ -2,11 +2,12 @@
 //! SQLite file (user_data/players.db) with the same table, so an existing
 //! database is used as it is.
 
-pub mod socials;
-
 use anyhow::Result;
 use indexmap::IndexMap;
-use lightspeed_core::json::{Object, py_str};
+use lightspeed_core::{
+    json::{Object, py_str},
+    socials,
+};
 use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection, params_from_iter};
 use serde_json::Value;
