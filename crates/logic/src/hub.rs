@@ -1,5 +1,8 @@
 //! The app's scoreboards and stage strikes, and the web server's actions over them (WebServerActions).
 
+use crate::battle::TeamBattle;
+use crate::comms::Commentary;
+use crate::display::Display;
 use crate::scoreboard::Scoreboard;
 use crate::strike::{Picks, Ruleset, StageStrike};
 use lightspeed_core::json::{ValueExt, py_str};
@@ -10,7 +13,7 @@ use lightspeed_startgg::lookup::{self, LookupError, Parsed};
 use lightspeed_tournament::{AppContext, Manager};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 pub struct Board {
     pub sb: Scoreboard,
@@ -26,6 +29,11 @@ pub struct Hub {
     pub boards: Mutex<Vec<Board>>,
     /// The ruleset every scoreboard strikes with
     pub ruleset: Mutex<Ruleset>,
+    pub display: Mutex<Display>,
+    pub battle: Mutex<TeamBattle>,
+    pub comms: Mutex<Commentary>,
+    /// Tells the web clients what's shown, after a display change
+    pub on_display: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
 }
 
 type Res = Result<Reply, ActionError>;
@@ -50,11 +58,26 @@ impl Hub {
     pub fn new(ctx: Arc<AppContext>, manager: Option<Arc<Manager>>) -> Arc<Self> {
         Arc::new_cyclic(|me| Hub {
             me: me.clone(),
-            ctx,
-            manager,
             boards: Mutex::default(),
             ruleset: Mutex::default(),
+            display: Mutex::new(Display::new(ctx.games.path("layout"), ctx.settings.clone())),
+            battle: Mutex::new(TeamBattle::new(ctx.clone())),
+            comms: Mutex::new(Commentary::new(ctx.clone(), manager.clone())),
+            on_display: OnceLock::new(),
+            ctx,
+            manager,
         })
+    }
+
+    /// Runs a display change, then exports what's shown and tells the clients.
+    pub fn display_do<T>(&self, f: impl FnOnce(&mut Display) -> T) -> T {
+        let mut d = self.display.lock();
+        let result = f(&mut d);
+        self.ctx.state.set("display", d.state());
+        if let Some(emit) = self.on_display.get() {
+            emit(d.action("all", "", None).0);
+        }
+        result
     }
 
     /// The game's stages, as the ruleset refers to them.
@@ -608,8 +631,72 @@ impl Host for Hub {
                 self.ctx.state.set(&format!("score.{n}.stage_strike.selectedStageData"), data);
                 ok
             }
-            name if name.starts_with("team_battle") || name == "get_team_battle" => not_available("Crew/Team Battle not available", 503),
-            name if name.starts_with("display") => not_available("NO_DISPLAY_CONTROLS", 503),
+            "set_commentary_data" | "load_commentator_from_tag" => {
+                let Some(i) = (n - 1).try_into().ok() else {
+                    return Ok("ERROR : index can't be lower than 1".into());
+                };
+                if action.name == "set_commentary_data" {
+                    self.comms.lock().set_data(i, &a(1), false, false, false);
+                } else if a(1).is_null() {
+                    return Ok("No tag provided".into());
+                } else {
+                    self.comms.lock().load_from_tag(i, &py_str(&a(1)), a(2).truthy());
+                }
+                ok
+            }
+            "get_team_battle" => Ok(state("team_battle").or(&json!({})).clone().into()),
+            "team_battle_reset_stocks" => {
+                self.battle.lock().reset_all_stocks();
+                ok
+            }
+            "team_battle_reset" => {
+                self.battle.lock().reset_everything();
+                ok
+            }
+            name if name.starts_with("team_battle") => {
+                let Some(t) = team_number(&a(0)).map(|t| t as usize - 1) else {
+                    return Ok(Reply::status("ERROR : team must be 1 or 2", 400));
+                };
+                let mut b = self.battle.lock();
+                match name {
+                    "team_battle_scoreup" => b.team_scored(t),
+                    "team_battle_scoredown" => b.undo_team_scored(t),
+                    "team_battle_next_player" => {
+                        b.next_active(t);
+                    }
+                    _ => {
+                        let p = int(&a(1)) - 1;
+                        if !(0..b.teams[t].players.len() as i64).contains(&p) {
+                            return Ok(Reply::status("ERROR : no such player", 400));
+                        }
+                        b.set_active_player(t, p as usize);
+                    }
+                }
+                ok
+            }
+            "display_register" => {
+                if let Some(groups) = a(0).as_array() {
+                    self.display_do(|d| d.add_groups(groups));
+                }
+                ok
+            }
+            name if name.starts_with("display") => {
+                let (kind, name, act) = match name {
+                    "display_state" => ("all".into(), String::new(), Value::Null),
+                    "display_all" => ("all".into(), String::new(), a(0)),
+                    _ => (py_str(&a(0)), py_str(&a(1)), a(2)),
+                };
+                let act = (!act.is_null()).then(|| py_str(&act));
+                let (body, status) = if act.is_some() {
+                    self.display_do(|d| d.action(&kind, &name, act.as_deref()))
+                } else {
+                    self.display.lock().action(&kind, &name, None)
+                };
+                Ok(match status {
+                    Some(s) => Reply::status(body, s),
+                    None => body.into(),
+                })
+            }
             name if name.starts_with("bracket_focus") || name == "update_bracket_sets" => not_available("NO_BRACKET", 404),
             "stream_queue_refresh" | "stream_queue_load_next" => not_available("NO_STREAM_QUEUE", 404),
             _ => ok,

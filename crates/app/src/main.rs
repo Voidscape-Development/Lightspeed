@@ -1,6 +1,7 @@
 //! HyperDrive: the stream helper's window, its web server and its tournament data.
 
 mod main_view;
+mod panels;
 mod ruleset;
 mod scoreboard;
 mod ui;
@@ -51,6 +52,8 @@ fn main() {
     });
     let port = settings.get("general.webserver_port").and_then(|p| p.as_u64()).unwrap_or(5500) as u16;
     let server = WebServer::new(hub.clone(), state, &paths.root);
+    let s = server.clone();
+    let _ = hub.on_display.set(Box::new(move |v| s.emit_all("display_state", v)));
     std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().expect("runtime");
         rt.block_on(async move {

@@ -172,117 +172,25 @@ impl Scoreboard {
     }
 
     pub fn export_player(&self, t: usize, p: usize) {
-        let pl = &self.teams[t].players[p];
-        let set = |key: &str, v: Value| self.set(&self.player_key(t, p, key), v);
-        for (key, value) in pl.texts() {
-            set(key, value.into());
-        }
-        set("seed", pl.seed.into());
-        set("birthday", pl.birthday.into());
-        let countries = &self.ctx.countries;
-        set("country", countries.basic_info(&pl.country).into());
-        set("state", countries.state_info(&pl.country, &pl.state).into());
-        let losers = if self.teams[t].losers { " [L]" } else { "" };
-        let prefix = if pl.team.is_empty() {
-            String::new()
-        } else {
-            format!("{} | ", pl.team)
-        };
-        set("mergedName", format!("{prefix}{}{losers}", pl.name).into());
-        set("mergedOnlyName", format!("{}{losers}", pl.name).into());
-        set("id", pl.id.clone());
-        set("online_avatar", pl.avatar.clone());
-        set("socials", pl.socials.clone().into());
-        if !pl.city.is_null() {
-            set("city", pl.city.clone());
-        }
-        self.export_characters(t, p, false);
-    }
-
-    /// A character slot as the layouts get it.
-    pub fn pick_data(&self, pick: &Pick) -> Value {
-        let games = &self.ctx.games;
-        let item = games
-            .character_items()
-            .into_iter()
-            .find(|i| i.data["en_name"] == pick.character.as_str());
-        let Some(item) = item else {
-            return json!({"name": "", "assets": {}, "skin": 0, "variant": {}});
-        };
-        let mut data = item.data;
-        let skins = games.skin_items(&pick.character);
-        let index = pick.skin.max(0) as usize;
-        if let Some(skin) = skins.get(index) {
-            for key in ["name", "en_name"] {
-                if skin.data[key].truthy() {
-                    data[key] = skin.data[key].clone();
-                }
-            }
-            data["assets"] = skin.data["assets"].clone();
-            data["skin_name"] = skin.data.get("skin_name").cloned().unwrap_or("".into());
-            data["en_skin_name"] = skin.data.get("en_skin_name").cloned().unwrap_or("".into());
-        } else {
-            data["assets"] = json!({});
-        }
-        data["skin"] = (index as i64).into();
-        data["variant"] = games
-            .variant_items()
-            .into_iter()
-            .find(|v| v.data["en_name"] == pick.variant.as_str())
-            .map_or(json!({}), |v| v.data);
-        data
+        export_player_at(
+            &self.ctx,
+            &self.key(&format!("team.{}.player.{}", t + 1, p + 1)),
+            &self.teams[t].players[p],
+            self.teams[t].losers,
+        );
     }
 
     pub fn export_characters(&self, t: usize, p: usize, mains: bool) {
-        let picks = &self.teams[t].players[p].picks;
-        let characters: Map<String, Value> = picks
-            .iter()
-            .enumerate()
-            .map(|(i, c)| ((i + 1).to_string(), self.pick_data(c)))
-            .collect();
-        self.ctx.state.unset(&self.key(&self.player_key(t, p, "character")));
-        self.set(&self.player_key(t, p, "character"), characters.clone());
-        if mains {
-            self.set(&self.player_key(t, p, "mains"), characters);
-        }
+        export_characters_at(
+            &self.ctx,
+            &self.key(&format!("team.{}.player.{}", t + 1, p + 1)),
+            &self.teams[t].players[p].picks,
+            mains,
+        );
     }
 
-    /// Puts a player's mains in the slots, then the characters already there, each character once.
-    /// `mains` is {game codename: [[name, skin, variant], ...]} or one [name, skin].
     pub fn apply_mains(&mut self, t: usize, p: usize, mains: &Value) {
-        let game = self.ctx.games.loaded().game.clone();
-        let codename = game.get("codename").map(text).unwrap_or_default();
-        let player = &mut self.teams[t].players[p];
-        let current: Vec<Pick> = player.picks.iter().filter(|c| !c.character.is_empty()).cloned().collect();
-        let parse = |m: &Value| Pick {
-            character: m.get(0).map(text).unwrap_or_default(),
-            skin: m.get(1).and_then(Value::as_i64).unwrap_or(0),
-            variant: m.get(2).map(text).unwrap_or_default(),
-        };
-        let entries: Vec<Pick> = match mains {
-            Value::Object(m) => {
-                let base = game.get("base_game_dir").map(text).unwrap_or(codename.clone());
-                m.get(&codename)
-                    .or(m.get(&base))
-                    .and_then(Value::as_array)
-                    .map(|l| l.iter().map(parse).collect())
-                    .unwrap_or_default()
-            }
-            Value::Array(a) if a.first().is_some_and(Value::is_string) => {
-                let main = parse(mains);
-                vec![current.iter().find(|c| c.character == main.character).cloned().unwrap_or(main)]
-            }
-            _ => vec![],
-        };
-        let mut unique: Vec<Pick> = vec![];
-        for main in entries.into_iter().chain(current) {
-            if !main.character.is_empty() && !unique.iter().any(|u| u.character == main.character) {
-                unique.push(main);
-            }
-        }
-        for (i, slot) in player.picks.iter_mut().enumerate() {
-            *slot = unique.get(i).cloned().unwrap_or_default();
-        }
+        merge_mains(&self.ctx, &mut self.teams[t].players[p].picks, mains);
         self.export_characters(t, p, false);
     }
 
@@ -311,43 +219,7 @@ impl Scoreboard {
             m.enrich_player(&mut data, true);
         }
         let d = Value::Object(data);
-        let pl = &mut self.teams[t].players[p];
-        for (key, field) in [
-            ("gamerTag", "name"),
-            ("prefix", "team"),
-            ("name", "real_name"),
-            ("twitter", "twitter"),
-            ("pronoun", "pronoun"),
-        ] {
-            if d[key].truthy() {
-                *pl.text_mut(field).unwrap() = text(&d[key]);
-            }
-        }
-        if d["custom_textbox"].truthy() {
-            pl.custom_textbox = text(&d["custom_textbox"]).replace("\\n", "\n");
-        }
-        if d["avatar"].truthy() {
-            pl.avatar = d["avatar"].clone();
-        }
-        if d["id"].truthy() {
-            pl.id = d["id"].clone();
-        }
-        if d["city"].truthy() {
-            pl.city = d["city"].clone();
-        }
-        if let Some(s) = d["socials"].as_object() {
-            pl.socials
-                .extend(s.iter().filter(|(_, v)| v.truthy()).map(|(k, v)| (k.clone(), v.clone())));
-        }
-        if d["country_code"].truthy() {
-            pl.country = text(&d["country_code"]);
-        }
-        if d["state_code"].truthy() {
-            pl.state = text(&d["state_code"]);
-        }
-        if let Some(seed) = d["seed"].as_i64() {
-            pl.seed = seed.max(0);
-        }
+        fill_player(&mut self.teams[t].players[p], &d);
         for key in ["wins", "losses", "winPercentage"] {
             if !d[key].is_null() {
                 self.set(&self.player_key(t, p, key), d[key].clone());
@@ -363,46 +235,18 @@ impl Scoreboard {
     pub fn clear_player(&mut self, t: usize, p: usize, no_mains: bool) {
         let picks = std::mem::take(&mut self.teams[t].players[p].picks);
         let picks = if no_mains { picks } else { vec![Pick::default(); self.characters] };
-        self.teams[t].players[p] = Player { picks, ..Default::default() };
+        self.teams[t].players[p] = Player {
+            picks,
+            ..Default::default()
+        };
         for key in ["online_avatar", "wins", "losses", "winPercentage"] {
             self.ctx.state.unset(&self.key(&self.player_key(t, p, key)));
         }
         self.export_player(t, p);
     }
 
-    /// Saves a player to the database, keyed by their tag.
     pub fn save_player(&self, t: usize, p: usize) {
-        let pl = &self.teams[t].players[p];
-        if pl.name.is_empty() {
-            return;
-        }
-        let game = self.ctx.game_codename().unwrap_or_default();
-        let mains: Vec<Value> = pl
-            .picks
-            .iter()
-            .filter(|c| !c.character.is_empty())
-            .map(|c| json!([c.character, c.skin, c.variant]))
-            .collect();
-        let mut player = json!({
-            "prefix": pl.team, "gamerTag": pl.name, "name": pl.real_name, "twitter": pl.twitter, "pronoun": pl.pronoun,
-            "country_code": pl.country, "state_code": pl.state, "custom_textbox": pl.custom_textbox, "socials": pl.socials,
-        });
-        if !game.is_empty() {
-            player["mains"] = json!({ game: mains });
-        }
-        let old = self.ctx.db.get(&pl.tag()).map(|_| pl.tag());
-        let mut player = player.as_object().cloned().unwrap_or_default();
-        if let Some(saved) = self.ctx.db.get(&pl.tag()) {
-            let mut merged = saved;
-            if let Some(Value::Object(m)) = merged.get("mains").cloned() {
-                let mut m = m;
-                m.extend(player["mains"].as_object().cloned().unwrap_or_default());
-                player.insert("mains".into(), m.into());
-            }
-            merged.extend(player);
-            player = merged;
-        }
-        self.ctx.db.update_player(old.as_deref(), player);
+        save_player(&self.ctx, &self.teams[t].players[p]);
     }
 
     // ---------------------------------------------------- teams and score
@@ -687,4 +531,190 @@ impl Scoreboard {
             .collect::<Vec<_>>()
             .join(" / ")
     }
+}
+
+/// A character slot as the layouts get it.
+pub fn pick_data(ctx: &AppContext, pick: &Pick) -> Value {
+    let games = &ctx.games;
+    let item = games
+        .character_items()
+        .into_iter()
+        .find(|i| i.data["en_name"] == pick.character.as_str());
+    let Some(item) = item else {
+        return json!({"name": "", "assets": {}, "skin": 0, "variant": {}});
+    };
+    let mut data = item.data;
+    let skins = games.skin_items(&pick.character);
+    let index = pick.skin.max(0) as usize;
+    if let Some(skin) = skins.get(index) {
+        for key in ["name", "en_name"] {
+            if skin.data[key].truthy() {
+                data[key] = skin.data[key].clone();
+            }
+        }
+        data["assets"] = skin.data["assets"].clone();
+        data["skin_name"] = skin.data.get("skin_name").cloned().unwrap_or("".into());
+        data["en_skin_name"] = skin.data.get("en_skin_name").cloned().unwrap_or("".into());
+    } else {
+        data["assets"] = json!({});
+    }
+    data["skin"] = (index as i64).into();
+    data["variant"] = games
+        .variant_items()
+        .into_iter()
+        .find(|v| v.data["en_name"] == pick.variant.as_str())
+        .map_or(json!({}), |v| v.data);
+    data
+}
+
+/// A player's fields under `path` (score.<n>.team.<t>.player.<p>, team_battle...).
+pub fn export_player_at(ctx: &AppContext, path: &str, pl: &Player, losers: bool) {
+    let set = |key: &str, v: Value| ctx.state.set(&format!("{path}.{key}"), v);
+    for (key, value) in pl.texts() {
+        set(key, value.into());
+    }
+    set("seed", pl.seed.into());
+    set("birthday", pl.birthday.into());
+    let countries = &ctx.countries;
+    set("country", countries.basic_info(&pl.country).into());
+    set("state", countries.state_info(&pl.country, &pl.state).into());
+    let losers = if losers { " [L]" } else { "" };
+    let prefix = if pl.team.is_empty() {
+        String::new()
+    } else {
+        format!("{} | ", pl.team)
+    };
+    set("mergedName", format!("{prefix}{}{losers}", pl.name).into());
+    set("mergedOnlyName", format!("{}{losers}", pl.name).into());
+    set("id", pl.id.clone());
+    set("online_avatar", pl.avatar.clone());
+    set("socials", pl.socials.clone().into());
+    if !pl.city.is_null() {
+        set("city", pl.city.clone());
+    }
+    export_characters_at(ctx, path, &pl.picks, false);
+}
+
+pub fn export_characters_at(ctx: &AppContext, path: &str, picks: &[Pick], mains: bool) {
+    let characters: Map<String, Value> = picks
+        .iter()
+        .enumerate()
+        .map(|(i, c)| ((i + 1).to_string(), pick_data(ctx, c)))
+        .collect();
+    ctx.state.unset(&format!("{path}.character"));
+    ctx.state.set(&format!("{path}.character"), characters.clone());
+    if mains {
+        ctx.state.set(&format!("{path}.mains"), characters);
+    }
+}
+
+/// Puts a player's mains in the slots, then the characters already there, each character once.
+/// `mains` is {game codename: [[name, skin, variant], ...]} or one [name, skin].
+pub fn merge_mains(ctx: &AppContext, picks: &mut [Pick], mains: &Value) {
+    let game = ctx.games.loaded().game.clone();
+    let codename = game.get("codename").map(text).unwrap_or_default();
+    let current: Vec<Pick> = picks.iter().filter(|c| !c.character.is_empty()).cloned().collect();
+    let parse = |m: &Value| Pick {
+        character: m.get(0).map(text).unwrap_or_default(),
+        skin: m.get(1).and_then(Value::as_i64).unwrap_or(0),
+        variant: m.get(2).map(text).unwrap_or_default(),
+    };
+    let entries: Vec<Pick> = match mains {
+        Value::Object(m) => {
+            let base = game.get("base_game_dir").map(text).unwrap_or(codename.clone());
+            m.get(&codename)
+                .or(m.get(&base))
+                .and_then(Value::as_array)
+                .map(|l| l.iter().map(parse).collect())
+                .unwrap_or_default()
+        }
+        Value::Array(a) if a.first().is_some_and(Value::is_string) => {
+            let main = parse(mains);
+            vec![current.iter().find(|c| c.character == main.character).cloned().unwrap_or(main)]
+        }
+        _ => vec![],
+    };
+    let mut unique: Vec<Pick> = vec![];
+    for main in entries.into_iter().chain(current) {
+        if !main.character.is_empty() && !unique.iter().any(|u| u.character == main.character) {
+            unique.push(main);
+        }
+    }
+    for (i, slot) in picks.iter_mut().enumerate() {
+        *slot = unique.get(i).cloned().unwrap_or_default();
+    }
+}
+
+/// Fills a player's fields from a set's, the database's or a page's data.
+pub fn fill_player(pl: &mut Player, d: &Value) {
+    for (key, field) in [
+        ("gamerTag", "name"),
+        ("prefix", "team"),
+        ("name", "real_name"),
+        ("twitter", "twitter"),
+        ("pronoun", "pronoun"),
+    ] {
+        if d[key].truthy() {
+            *pl.text_mut(field).unwrap() = text(&d[key]);
+        }
+    }
+    if d["custom_textbox"].truthy() {
+        pl.custom_textbox = text(&d["custom_textbox"]).replace("\\n", "\n");
+    }
+    if d["avatar"].truthy() {
+        pl.avatar = d["avatar"].clone();
+    }
+    if d["id"].truthy() {
+        pl.id = d["id"].clone();
+    }
+    if d["city"].truthy() {
+        pl.city = d["city"].clone();
+    }
+    if let Some(s) = d["socials"].as_object() {
+        pl.socials
+            .extend(s.iter().filter(|(_, v)| v.truthy()).map(|(k, v)| (k.clone(), v.clone())));
+    }
+    if d["country_code"].truthy() {
+        pl.country = text(&d["country_code"]);
+    }
+    if d["state_code"].truthy() {
+        pl.state = text(&d["state_code"]);
+    }
+    if let Some(seed) = d["seed"].as_i64() {
+        pl.seed = seed.max(0);
+    }
+}
+
+/// Saves a player to the database, keyed by their tag.
+pub fn save_player(ctx: &AppContext, pl: &Player) {
+    if pl.name.is_empty() {
+        return;
+    }
+    let game = ctx.game_codename().unwrap_or_default();
+    let mains: Vec<Value> = pl
+        .picks
+        .iter()
+        .filter(|c| !c.character.is_empty())
+        .map(|c| json!([c.character, c.skin, c.variant]))
+        .collect();
+    let mut player = json!({
+        "prefix": pl.team, "gamerTag": pl.name, "name": pl.real_name, "twitter": pl.twitter, "pronoun": pl.pronoun,
+        "country_code": pl.country, "state_code": pl.state, "custom_textbox": pl.custom_textbox, "socials": pl.socials,
+    });
+    if !game.is_empty() {
+        player["mains"] = json!({ game: mains });
+    }
+    let old = ctx.db.get(&pl.tag()).map(|_| pl.tag());
+    let mut player = player.as_object().cloned().unwrap_or_default();
+    if let Some(saved) = ctx.db.get(&pl.tag()) {
+        let mut merged = saved;
+        if let Some(Value::Object(m)) = merged.get("mains").cloned() {
+            let mut m = m;
+            m.extend(player["mains"].as_object().cloned().unwrap_or_default());
+            player.insert("mains".into(), m.into());
+        }
+        merged.extend(player);
+        player = merged;
+    }
+    ctx.db.update_player(old.as_deref(), player);
 }

@@ -9,7 +9,7 @@ use gpui_kit::component::select::Select;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use lightspeed_logic::hub::{Board, Hub};
-use lightspeed_logic::scoreboard::{Pick, Player};
+use lightspeed_logic::scoreboard::{Pick, Player, save_player};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -30,11 +30,46 @@ fn characters(hub: &Hub) -> Vec<(SharedString, String)> {
         .collect()
 }
 
+/// Where a player card's player is: a scoreboard's (n, team, player), the team battle's (team, player) or a commentator.
+#[derive(Clone, Copy)]
+pub enum Seat {
+    Board(i64, usize, usize),
+    Battle(usize, usize),
+    Comm(usize),
+}
+
+impl Seat {
+    fn get(self, hub: &Hub) -> Option<Player> {
+        match self {
+            Seat::Board(n, t, p) => hub
+                .with(n, |b| b.sb.teams.get(t).and_then(|x| x.players.get(p)).cloned())
+                .ok()
+                .flatten(),
+            Seat::Battle(t, p) => hub.battle.lock().teams[t].players.get(p).map(|x| x.info.clone()),
+            Seat::Comm(i) => hub.comms.lock().players.get(i).cloned(),
+        }
+    }
+
+    fn edit(self, hub: &Hub, f: impl FnOnce(&mut Player)) {
+        match self {
+            Seat::Board(n, t, p) => edit(hub, n, |b| b.sb.edit(t, p, f)),
+            Seat::Battle(t, p) => hub.battle.lock().edit((t, p), f),
+            Seat::Comm(i) => hub.comms.lock().edit(i, f),
+        }
+    }
+
+    fn clear(self, hub: &Hub) {
+        match self {
+            Seat::Board(n, t, p) => edit(hub, n, |b| b.sb.clear_player(t, p, false)),
+            Seat::Battle(t, p) => hub.battle.lock().clear_player((t, p)),
+            Seat::Comm(i) => hub.comms.lock().set_data(i, &Value::Null, true, true, false),
+        }
+    }
+}
+
 pub struct PlayerCard {
     hub: Arc<Hub>,
-    n: i64,
-    t: usize,
-    p: usize,
+    seat: Seat,
     texts: Vec<(&'static str, Entity<InputState>)>,
     country: Picker,
     countries: Vec<(SharedString, String)>,
@@ -43,7 +78,7 @@ pub struct PlayerCard {
 }
 
 impl PlayerCard {
-    fn new(hub: Arc<Hub>, n: i64, t: usize, p: usize, rev: &Entity<Rev>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(hub: Arc<Hub>, seat: Seat, rev: &Entity<Rev>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(rev, |_, _, cx| cx.notify()).detach();
         let fields = [
             ("team", "Sponsor"),
@@ -57,9 +92,7 @@ impl PlayerCard {
             .into_iter()
             .map(|(key, placeholder)| {
                 let input = ui::text(placeholder, window, cx, move |this: &mut Self, v, _, _| {
-                    edit(&this.hub, this.n, |b| {
-                        b.sb.edit(this.t, this.p, |pl| *pl.text_mut(key).unwrap() = v)
-                    });
+                    this.seat.edit(&this.hub, |pl| *pl.text_mut(key).unwrap() = v);
                 });
                 (key, input)
             })
@@ -83,16 +116,12 @@ impl PlayerCard {
                     .find(|c| c.0 == label)
                     .map(|c| c.1.clone())
                     .unwrap_or_default();
-                edit(&this.hub, this.n, |b| {
-                    b.sb.edit(this.t, this.p, |pl| (pl.country, pl.state) = (code, String::new()))
-                });
+                this.seat.edit(&this.hub, |pl| (pl.country, pl.state) = (code, String::new()));
             },
         );
         Self {
             hub,
-            n,
-            t,
-            p,
+            seat,
             texts,
             country,
             countries,
@@ -113,29 +142,29 @@ impl PlayerCard {
                     .find(|c| c.0 == label)
                     .map(|c| c.1)
                     .unwrap_or_default();
-                edit(&this.hub, this.n, |b| {
-                    b.sb.edit(this.t, this.p, |pl| {
-                        pl.picks[i] = Pick {
-                            character: key,
-                            ..Default::default()
-                        }
-                    })
+                this.seat.edit(&this.hub, |pl| {
+                    pl.picks[i] = Pick {
+                        character: key,
+                        ..Default::default()
+                    }
                 });
             },
         );
         let skin = ui::picker(vec![], window, cx, move |this: &mut Self, label, _, _| {
-            let hub = this.hub.clone();
-            edit(&hub, this.n, |b| {
-                let key = b.sb.teams[this.t].players[this.p].picks[i].character.clone();
-                let skin = hub
-                    .ctx
-                    .games
-                    .skin_items(&key)
-                    .iter()
-                    .position(|s| s.label == label.as_ref())
-                    .unwrap_or(0);
-                b.sb.edit(this.t, this.p, |pl| pl.picks[i].skin = skin as i64);
-            });
+            let key = this
+                .seat
+                .get(&this.hub)
+                .and_then(|pl| pl.picks.get(i).map(|c| c.character.clone()))
+                .unwrap_or_default();
+            let skin = this
+                .hub
+                .ctx
+                .games
+                .skin_items(&key)
+                .iter()
+                .position(|s| s.label == label.as_ref())
+                .unwrap_or(0);
+            this.seat.edit(&this.hub, |pl| pl.picks[i].skin = skin as i64);
         });
         (character, skin, String::new())
     }
@@ -143,10 +172,7 @@ impl PlayerCard {
 
 impl Render for PlayerCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Ok(Some(player)) = self
-            .hub
-            .with(self.n, |b| b.sb.teams.get(self.t).and_then(|t| t.players.get(self.p)).cloned())
-        else {
+        let Some(player) = self.seat.get(&self.hub) else {
             return div();
         };
         let game = self.hub.ctx.game_codename().unwrap_or_default();
@@ -155,11 +181,9 @@ impl Render for PlayerCard {
             self.slots = (0..player.picks.len()).map(|i| self.slot(i, window, cx)).collect();
         }
         sync_player(self, &player, window, cx);
-        let (t, p) = (self.t, self.p);
+        let seat = self.seat;
         let input = |key: &str| Input::new(&self.texts.iter().find(|x| x.0 == key).unwrap().1).small();
-        let hub = self.hub.clone();
-        let n = self.n;
-        let (save, clear) = (hub.clone(), hub);
+        let (save, clear) = (self.hub.clone(), self.hub.clone());
         v_flex()
             .gap_1()
             .p_2()
@@ -171,23 +195,17 @@ impl Render for PlayerCard {
                     .gap_1()
                     .child(div().w(px(90.)).child(input("team")))
                     .child(div().flex_1().child(input("name")))
+                    .child(Button::new("save").small().ghost().label("Save").on_click(move |_, _, _| {
+                        if let Some(pl) = seat.get(&save) {
+                            save_player(&save.ctx, &pl);
+                        }
+                    }))
                     .child(
-                        Button::new(("save", t * 100 + p))
-                            .small()
-                            .ghost()
-                            .label("Save")
-                            .on_click(move |_, _, _| {
-                                let _ = save.with(n, |b| b.sb.save_player(t, p));
-                            }),
-                    )
-                    .child(
-                        Button::new(("clear", t * 100 + p))
+                        Button::new("clear")
                             .small()
                             .ghost()
                             .label("Clear")
-                            .on_click(move |_, _, _| {
-                                let _ = clear.with(n, |b| b.sb.clear_player(t, p, false));
-                            }),
+                            .on_click(move |_, _, _| seat.clear(&clear)),
                     ),
             )
             .child(
@@ -340,7 +358,7 @@ impl Render for ScoreboardView {
             while self.cards[t].len() < count {
                 let p = self.cards[t].len();
                 let (hub, n, rev) = (self.hub.clone(), self.n, self.rev.clone());
-                self.cards[t].push(cx.new(|cx| PlayerCard::new(hub, n, t, p, &rev, window, cx)));
+                self.cards[t].push(cx.new(|cx| PlayerCard::new(hub, Seat::Board(n, t, p), &rev, window, cx)));
             }
         }
         let hub = self.hub.clone();

@@ -110,3 +110,82 @@ fn stage_strike_from_team_pages() {
     let page = call(&hub, "ruleset", json!({}), json!({})).0;
     assert_eq!((page["scoreboard"].clone(), page["teams"][0]["team"].clone()), (json!(1), json!(1)));
 }
+
+fn call_path(hub: &Hub, name: &str, path: Value, body: Value) -> (Value, Option<u16>) {
+    let source = Source {
+        path: obj(path),
+        body: obj(body),
+        ..Default::default()
+    };
+    match run_action(hub, by_name(name), &source) {
+        Ok(Reply { body, status }) => (body, status),
+        Err(e) => (e.message.into(), Some(e.status)),
+    }
+}
+
+#[test]
+fn display_battle_and_commentary() {
+    let (dir, ctx) = common::ctx();
+    for page in ["layout/scoreboard/index.html", "layout/commentators/tag.html"] {
+        std::fs::create_dir_all(dir.path().join(page).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(page), "").unwrap();
+    }
+    let hub = Hub::new(ctx, None);
+    hub.add_scoreboard();
+    let display = |kind: &str, name: Value, action: Value| {
+        call_path(&hub, "display", json!({"kind": kind, "name": name, "action": action}), json!({}))
+    };
+    assert_eq!(display("folder", json!("scoreboard"), json!("hide")).0["shown"], false);
+    assert_eq!(display("folder", json!("scoreboard"), Value::Null).0["shown"], false);
+    assert_eq!(display("folder", json!("nope"), json!("hide")), (json!("NO_FOLDER"), Some(404)));
+    assert_eq!(
+        display("folder", json!("scoreboard"), json!("nope")),
+        (json!("UNKNOWN_ACTION"), Some(400))
+    );
+    assert_eq!(
+        display("other", json!("scoreboard"), Value::Null),
+        (json!("UNKNOWN_KIND"), Some(400))
+    );
+    assert_eq!(display("group", json!("nope"), Value::Null), (json!("NO_GROUP"), Some(404)));
+    let all = call_path(&hub, "display_state", json!({}), json!({})).0;
+    assert_eq!(
+        (all["shown"].clone(), all["folders"]["scoreboard"].clone()),
+        (json!(false), json!(false))
+    );
+    assert_eq!(
+        call_path(&hub, "display_all", json!({"action": "show"}), json!({})).0,
+        json!({"kind": "all", "shown": true})
+    );
+    assert_eq!(state(&hub, "display.folders.scoreboard"), true);
+    call(&hub, "display_register", json!({"groups": ["Main"]}), json!({}));
+    call(&hub, "display_register", json!({"groups": "not a list"}), json!({}));
+    assert_eq!(display("group", json!("main"), Value::Null).0["shown"], true);
+
+    // Team battle
+    assert_eq!(
+        call_path(&hub, "team_battle_scoreup", json!({"team": 3}), json!({})),
+        (json!("ERROR : team must be 1 or 2"), Some(400))
+    );
+    assert_eq!(
+        call_path(&hub, "team_battle_set_active", json!({"team": 2, "player": 5}), json!({})).1,
+        Some(400)
+    );
+    call_path(&hub, "team_battle_set_active", json!({"team": 2, "player": 1}), json!({}));
+    call_path(&hub, "team_battle_scoreup", json!({"team": 1}), json!({}));
+    assert_eq!(
+        call(&hub, "get_team_battle", json!({}), json!({})).0["team"]["2"]["player"]["1"]["dynamic_spinner"],
+        2
+    );
+    call_path(&hub, "team_battle_scoredown", json!({"team": 1}), json!({}));
+    assert_eq!(state(&hub, "team_battle.team.2.player.1.dynamic_spinner"), 3);
+
+    // Commentary
+    call_path(
+        &hub,
+        "set_commentary_data",
+        json!({"caster": 3}),
+        json!({"gamerTag": "Caster", "prefix": "LS"}),
+    );
+    assert_eq!(state(&hub, "commentary.3.mergedName"), "LS | Caster");
+    assert_eq!(call_path(&hub, "get_comms", json!({}), json!({})).0["3"]["name"], "Caster");
+}

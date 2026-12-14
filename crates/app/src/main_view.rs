@@ -1,5 +1,6 @@
 //! The main window: the tournament and game bar, the scoreboards, and the ruleset.
 
+use crate::panels::{BattleView, CommsView, DisplayView};
 use crate::ruleset::RulesetView;
 use crate::scoreboard::{Rev, ScoreboardView};
 use crate::ui::{self, Picker};
@@ -10,6 +11,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightspeed_core::json::py_str;
 use lightspeed_logic::hub::Hub;
@@ -30,6 +32,11 @@ pub struct MainView {
     boards: Vec<Entity<ScoreboardView>>,
     current: usize,
     ruleset: Entity<RulesetView>,
+    battle: Entity<BattleView>,
+    comms: Entity<CommsView>,
+    display: Entity<DisplayView>,
+    /// Scoreboards, Team Battle or Commentary on the left; Ruleset or Display on the right
+    section: [usize; 2],
     tournament: String,
     status: String,
     address: String,
@@ -91,6 +98,9 @@ impl MainView {
         );
         let board = cx.new(|cx| ScoreboardView::new(hub.clone(), 1, rev.clone(), window, cx));
         let ruleset = cx.new(|cx| RulesetView::new(hub.clone(), &rev, window, cx));
+        let battle = cx.new(|cx| BattleView::new(hub.clone(), rev.clone(), window, cx));
+        let comms = cx.new(|cx| CommsView::new(hub.clone(), rev.clone(), cx));
+        let display = cx.new(|cx| DisplayView::new(hub.clone(), &rev, cx));
         let address = format!("http://{}:{port}", lightspeed_server::local_ip());
         Self {
             hub,
@@ -102,6 +112,10 @@ impl MainView {
             boards: vec![board],
             current: 0,
             ruleset,
+            battle,
+            comms,
+            display,
+            section: [0, 0],
             tournament: String::new(),
             status: String::new(),
             address,
@@ -181,6 +195,19 @@ impl MainView {
             .child(div().flex_1())
             .child(Label::new(self.status.clone()).text_xs().text_color(cx.theme().muted_foreground))
             .child(Label::new(self.address.clone()).text_xs().text_color(cx.theme().muted_foreground))
+    }
+
+    fn sections(&self, side: usize, names: &[&str], cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity();
+        TabBar::new(("sections", side))
+            .selected_index(self.section[side])
+            .children(names.iter().map(|n| Tab::new().label(n.to_string())))
+            .on_click(move |i, _, cx| {
+                me.update(cx, |v, cx| {
+                    v.section[side] = *i;
+                    cx.notify();
+                })
+            })
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -288,9 +315,15 @@ impl Render for MainView {
                             .flex_1()
                             .h_full()
                             .overflow_y_scrollbar()
-                            .child(self.tabs(cx))
-                            .children(sets.map(|s| div().p_2().child(self.set_list(&s, cx))))
-                            .child(self.boards[self.current].clone()),
+                            .child(self.sections(0, &["Scoreboards", "Team Battle", "Commentary"], cx))
+                            .map(|left| match self.section[0] {
+                                0 => left
+                                    .child(self.tabs(cx))
+                                    .children(sets.map(|s| div().p_2().child(self.set_list(&s, cx))))
+                                    .child(self.boards[self.current].clone()),
+                                1 => left.child(self.battle.clone()),
+                                _ => left.child(self.comms.clone()),
+                            }),
                     )
                     .child(
                         div()
@@ -300,7 +333,11 @@ impl Render for MainView {
                             .border_l_1()
                             .border_color(cx.theme().border)
                             .overflow_y_scrollbar()
-                            .child(self.ruleset.clone()),
+                            .child(self.sections(1, &["Ruleset", "Display"], cx))
+                            .map(|right| match self.section[1] {
+                                0 => right.child(self.ruleset.clone()),
+                                _ => right.child(self.display.clone()),
+                            }),
                     ),
             )
     }
