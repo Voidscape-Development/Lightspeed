@@ -1,6 +1,7 @@
 //! HyperDrive: the stream helper's window, its web server and its tournament data.
 
 mod bracket;
+mod games;
 mod main_view;
 mod panels;
 mod queue;

@@ -1,12 +1,14 @@
 //! The app's scoreboards and stage strikes, and the web server's actions over them (WebServerActions).
 
 mod brackets;
+mod report;
 mod stats;
 
 use crate::battle::TeamBattle;
 use crate::comms::Commentary;
 use crate::display::Display;
 use crate::queue::{self, AFTER_SET_ASK, AFTER_SET_LOAD_NEXT, Entry, QueueState, SOURCE_CUSTOM, StreamQueue};
+use crate::report::{Event, Reporter};
 use crate::scoreboard::Scoreboard;
 use crate::strike::{Picks, Ruleset, StageStrike};
 pub use brackets::Brackets;
@@ -18,6 +20,7 @@ use lightspeed_startgg::lookup::{self, LookupError, Parsed};
 use lightspeed_tournament::{AppContext, Manager};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock, Weak};
 
 pub struct Board {
@@ -43,6 +46,8 @@ pub struct Hub {
     pub comms: Mutex<Commentary>,
     pub queue: Mutex<QueueState>,
     pub brackets: Mutex<Brackets>,
+    /// Sends the scoreboards' games to start.gg
+    pub reporter: Arc<Reporter>,
     /// Tells the web clients what's shown, after a display change
     pub on_display: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
     /// Opens the window's set list for a scoreboard (open_sets)
@@ -69,6 +74,16 @@ fn not_available(what: &str, status: u16) -> Res {
 
 impl Hub {
     pub fn new(ctx: Arc<AppContext>, manager: Option<Arc<Manager>>) -> Arc<Self> {
+        let reporter = Reporter::new(Box::new(crate::report::send), crate::report::RETRY_DELAYS.to_vec());
+        Self::with_reporter(ctx, manager, reporter)
+    }
+
+    /// A hub sending to start.gg with `reporter` (tests fake start.gg with it).
+    pub fn with_reporter(
+        ctx: Arc<AppContext>,
+        manager: Option<Arc<Manager>>,
+        (reporter, events): (Arc<Reporter>, Receiver<Event>),
+    ) -> Arc<Self> {
         let hub = Arc::new_cyclic(|me| Hub {
             me: me.clone(),
             boards: Mutex::default(),
@@ -83,9 +98,11 @@ impl Hub {
             brackets: Mutex::new(Brackets::load(&ctx.settings)),
             on_display: OnceLock::new(),
             on_open_sets: OnceLock::new(),
+            reporter,
             ctx,
             manager,
         });
+        hub.follow_reporter(events);
         hub.export_rosters();
         hub.export_brackets();
         hub
@@ -112,8 +129,10 @@ impl Hub {
         let n = boards.len() as i64 + 1;
         let mut strike = StageStrike::new(n, self.ctx.state.clone());
         strike.set_ruleset(self.ruleset.lock().clone());
+        let mut sb = Scoreboard::new(n, self.ctx.clone(), self.manager.clone());
+        sb.games.reporter = Some(self.reporter.clone());
         boards.push(Board {
-            sb: Scoreboard::new(n, self.ctx.clone(), self.manager.clone()),
+            sb,
             strike,
             set_id: None,
             finished: vec![],
@@ -188,13 +207,22 @@ impl Hub {
                 .with(n, |b| {
                     if b.set_id.as_ref() != Some(&id) {
                         b.strike.initialize();
+                        b.sb.new_set(Some(&id));
                     }
                     b.set_id = Some(id.clone());
                     let finished = data.get("state").and_then(Value::as_i64) == Some(3) && !b.finished.contains(&id);
                     if finished {
                         b.finished.push(id.clone());
                     }
-                    b.sb.change_set_data(&data.into());
+                    let mut data = Value::from(data);
+                    if b.sb.hold_provider_results() {
+                        // The score here is ahead of start.gg's
+                        data.as_object_mut().map(|d| ["team1score", "team2score"].map(|k| d.remove(k)));
+                    }
+                    b.sb.applying = true;
+                    b.sb.change_set_data(&data);
+                    b.sb.apply_set_data(&data);
+                    b.sb.applying = false;
                     hub.ctx.state.set(&b.sb.key("set_id"), id.clone());
                     finished
                 })
@@ -293,6 +321,7 @@ impl Hub {
             while let Some(hub) = me.upgrade() {
                 hub.bracket_tick(&mut bracket);
                 hub.stats_tick();
+                hub.report_tick();
                 crate::media::refresh(&hub.ctx, false);
                 let s = &hub.ctx.settings;
                 let interval = s.get("stream_queue_options.interval").and_then(|v| v.as_f64()).unwrap_or(15.);
@@ -317,7 +346,7 @@ impl Hub {
         let _ = self.with(n, |b| {
             b.sb.clear_all(false);
             b.sb.clear_score();
-            b.set_id = None;
+            b.clear_set();
             for t in 0..2 {
                 let players = entry.set["team"][(t + 1).to_string()]["player"]
                     .as_object()
@@ -374,6 +403,7 @@ impl Hub {
     }
 
     fn update_score(&self, b: &mut Board) {
+        b.sync_stages();
         if self.ctx.settings.get("general.control_score_from_stage_strike") != Some(false.into()) {
             let won = &b.strike.current().won;
             b.sb.change_set_data(&json!({"team1score": won[0].len(), "team2score": won[1].len()}));
@@ -507,6 +537,7 @@ impl Hub {
             b.strike.actor = team_number(team);
             let r = f(&mut b.strike);
             b.strike.actor = None;
+            b.sync_stages();
             r
         })
     }
@@ -631,6 +662,7 @@ impl Host for Hub {
                 self.with(n, |b| {
                     b.strike.initialize();
                     self.update_score(b);
+                    b.sb.reset_all_stages();
                 })?;
                 ok
             }
@@ -720,7 +752,7 @@ impl Host for Hub {
                         b.sb.set_players_per_team(1);
                         b.sb.set_characters_per_player(1);
                         (0..2).for_each(|t| (0..b.sb.teams[t].players.len()).for_each(|p| b.sb.clear_player(t, p, false)));
-                        b.set_id = None;
+                        b.clear_set();
                     }
                 })?;
                 ok
@@ -728,7 +760,7 @@ impl Host for Hub {
             "reset_players" => {
                 self.with(n, |b| {
                     (0..2).for_each(|t| (0..b.sb.teams[t].players.len()).for_each(|p| b.sb.clear_player(t, p, false)));
-                    b.set_id = None;
+                    b.clear_set();
                 })?;
                 ok
             }
@@ -838,8 +870,11 @@ impl Host for Hub {
                     .filter(|c| !c.is_empty())
                     .and_then(|c| self.ctx.state.get(&format!("game.stages.{c}")));
                 let _block = self.ctx.state.save_block();
-                self.ctx.state.set(&format!("score.{n}.stage_strike.selectedStage"), codename);
+                self.ctx
+                    .state
+                    .set(&format!("score.{n}.stage_strike.selectedStage"), codename.clone());
                 self.ctx.state.set(&format!("score.{n}.stage_strike.selectedStageData"), data);
+                self.with(n, |b| b.sb.set_game_stage(b.sb.games.report.current(), codename.as_str()))?;
                 ok
             }
             "set_commentary_data" | "load_commentator_from_tag" => {

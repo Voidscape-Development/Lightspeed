@@ -4040,6 +4040,7 @@ dependencies = [
  "lightspeed-tournament",
  "log",
  "parking_lot",
+ "reqwest",
  "serde_json",
  "tempfile",
 ]

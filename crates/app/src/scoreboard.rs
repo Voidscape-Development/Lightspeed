@@ -271,6 +271,7 @@ pub struct ScoreboardView {
     team_names: [Entity<InputState>; 2],
     colors: [Entity<InputState>; 2],
     cards: [Vec<Entity<PlayerCard>>; 2],
+    games: Entity<crate::games::GamesView>,
 }
 
 impl ScoreboardView {
@@ -294,7 +295,9 @@ impl ScoreboardView {
                 }
             })
         });
+        let games = cx.new(|cx| crate::games::GamesView::new(hub.clone(), n, &rev, window, cx));
         Self {
+            games,
             hub,
             rev,
             n,
@@ -406,7 +409,7 @@ impl Render for ScoreboardView {
                     .child(act("reset", "Reset score", |b| (0..2).for_each(|t| b.sb.set_score(t, 0))))
                     .child(act("clear", "Clear all", |b| {
                         b.sb.clear_all(false);
-                        b.set_id = None;
+                        b.clear_set();
                     }))
                     .child(ui::stepper(
                         "ppt",
@@ -421,6 +424,7 @@ impl Render for ScoreboardView {
                         step(|b, d| b.sb.set_characters_per_player((b.sb.characters as i64 + d).max(1) as usize)),
                     )),
             )
+            .child(self.games.clone())
             .child(
                 h_flex()
                     .gap_3()

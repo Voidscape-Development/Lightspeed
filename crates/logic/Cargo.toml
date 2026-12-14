@@ -9,6 +9,7 @@ lightspeed-core.workspace = true
 indexmap = { workspace = true, features = ["serde"] }
 log.workspace = true
 parking_lot.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde_json.workspace = true
 lightspeed-db = { path = "../db" }
 lightspeed-games = { path = "../games" }

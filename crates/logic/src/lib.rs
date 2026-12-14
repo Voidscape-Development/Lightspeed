@@ -9,6 +9,7 @@ pub mod focus;
 pub mod hub;
 pub mod media;
 pub mod queue;
+pub mod report;
 pub mod scoreboard;
 pub mod stats;
 pub mod strike;

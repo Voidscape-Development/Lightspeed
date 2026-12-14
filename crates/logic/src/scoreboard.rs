@@ -84,6 +84,10 @@ pub struct Scoreboard {
     pub round: String,
     pub swapped: bool,
     pub characters: usize,
+    /// The set's games, reported to start.gg
+    pub games: crate::report::Tracker,
+    /// Set while start.gg's data for the set is applied, so it isn't taken for changes made here
+    pub applying: bool,
 }
 
 fn text(v: &Value) -> String {
@@ -107,6 +111,8 @@ impl Scoreboard {
             round: String::new(),
             swapped: false,
             characters: 1,
+            games: Default::default(),
+            applying: false,
         };
         let base = sb.key("");
         sb.ctx.state.set(&base[..base.len() - 1], json!({}));
@@ -298,11 +304,18 @@ impl Scoreboard {
         }
     }
 
+    /// A team's score, adding or removing its wins in the games.
     pub fn set_score(&mut self, t: usize, score: i64) {
         if t < 2 {
-            self.score[t] = score.max(0);
-            self.set(&format!("team.{}.score", t + 1), self.score[t]);
+            self.put_score(t, score);
+            self.score_changed(t, self.score[t], self.applying);
         }
+    }
+
+    /// Only the score shown.
+    pub(crate) fn put_score(&mut self, t: usize, score: i64) {
+        self.score[t] = score.max(0);
+        self.set(&format!("team.{}.score", t + 1), self.score[t]);
     }
 
     pub fn set_best_of(&mut self, value: i64) {
@@ -322,6 +335,8 @@ impl Scoreboard {
         self.set("first_to", first_to);
         self.set("first_to_short_text", format!("FT{first_to}"));
         self.set("first_to_text", term("first_to", first_to));
+        self.games.report.set_best_of(v);
+        self.export_games();
     }
 
     pub fn set_phase(&mut self, phase: &str) {
@@ -380,8 +395,10 @@ impl Scoreboard {
             self.export_team(t);
         }
         let [a, b] = self.score;
-        self.set_score(0, b);
-        self.set_score(1, a);
+        self.put_score(0, b);
+        self.put_score(1, a);
+        self.games.report.swap();
+        self.export_games();
         let base = |k: &str, t: i32| self.key(&format!("{k}.{t}"));
         for key in ["last_sets", "history_sets"] {
             let (s1, s2) = (self.ctx.state.get(&base(key, 1)), self.ctx.state.get(&base(key, 2)));
