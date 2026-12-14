@@ -6,8 +6,10 @@ use crate::panels::{BattleView, CommsView, DisplayView};
 use crate::queue::QueueView;
 use crate::ruleset::RulesetView;
 use crate::scoreboard::{Rev, ScoreboardView};
+use crate::settings::{PlayerDbView, SettingsView};
 use crate::ui::{self, Picker};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -49,6 +51,12 @@ pub struct MainView {
     address: String,
     /// Sets to pick from for the current scoreboard: (label, id)
     sets: Option<Vec<(String, Value)>>,
+    /// Streams and stations to follow on the current scoreboard
+    stations: Option<Vec<Value>>,
+    settings: Entity<SettingsView>,
+    players: Entity<PlayerDbView>,
+    /// 0: the panels, 1: settings, 2: the player database
+    page: usize,
 }
 
 impl MainView {
@@ -125,6 +133,8 @@ impl MainView {
             },
         );
         let board = cx.new(|cx| ScoreboardView::new(hub.clone(), 1, rev.clone(), window, cx));
+        let settings = cx.new(|cx| SettingsView::new(hub.clone(), window, cx));
+        let players = cx.new(|cx| PlayerDbView::new(hub.clone(), window, cx));
         let ruleset = cx.new(|cx| RulesetView::new(hub.clone(), &rev, window, cx));
         let battle = cx.new(|cx| BattleView::new(hub.clone(), rev.clone(), window, cx));
         let comms = cx.new(|cx| CommsView::new(hub.clone(), rev.clone(), cx));
@@ -156,6 +166,10 @@ impl MainView {
             status: String::new(),
             address,
             sets: None,
+            stations: None,
+            settings,
+            players,
+            page: 0,
         }
     }
 
@@ -171,6 +185,7 @@ impl MainView {
             Event::ActivityStarted(what) => self.status = format!("Loading {what}…"),
             Event::ActivityFinished(_) => self.status.clear(),
             Event::ProviderError { message, .. } | Event::TournamentError { message, .. } => self.status = message,
+            Event::Stations(list) if self.stations.is_some() => self.stations = Some(list),
             Event::SetsData(data) if data["totalPages"] == 0 && self.sets.is_some() => {
                 let sets = data["sets"].as_array().cloned().unwrap_or_default();
                 self.sets = Some(
@@ -230,6 +245,37 @@ impl MainView {
             .child(div().w(px(220.)).child(Select::new(&self.game).small().placeholder("Game")))
             .child(Label::new(self.tournament.clone()).text_sm())
             .child(div().flex_1())
+            .child({
+                let hub = self.hub.clone();
+                Button::new("pull")
+                    .small()
+                    .ghost()
+                    .label("Pull completed sets")
+                    .on_click(move |_, _, _| {
+                        hub.pull_completed_sets();
+                    })
+            })
+            .child({
+                let settings = self.hub.ctx.settings.clone();
+                let left = self
+                    .hub
+                    .pull_remaining()
+                    .map_or(String::new(), |r| format!(" ({}s)", r.max(0.).ceil()));
+                Checkbox::new("auto-pull")
+                    .label(format!("Auto{left}"))
+                    .checked(!left.is_empty())
+                    .on_click(move |on, _, _| settings.set("general.completed_sets_auto_pull", (*on).into()))
+            })
+            .children([(2usize, "Player database"), (1, "Settings")].map(|(page, label)| {
+                Button::new(("page", page))
+                    .small()
+                    .when(self.page != page, |b| b.ghost())
+                    .label(label)
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.page = if v.page == page { 0 } else { page };
+                        cx.notify();
+                    }))
+            }))
             .child(Label::new(self.status.clone()).text_xs().text_color(cx.theme().muted_foreground))
             .child(Label::new(self.address.clone()).text_xs().text_color(cx.theme().muted_foreground))
     }
@@ -249,7 +295,7 @@ impl MainView {
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
-        let (add, remove, sets) = (me.clone(), me.clone(), me.clone());
+        let (add, remove, sets, stations) = (me.clone(), me.clone(), me.clone(), me.clone());
         h_flex()
             .gap_1()
             .px_2()
@@ -280,6 +326,19 @@ impl MainView {
                 })
             }))
             .child(div().flex_1())
+            .child(
+                Button::new("stations")
+                    .small()
+                    .ghost()
+                    .label("Track a stream or station…")
+                    .on_click(move |_, _, cx| {
+                        stations.update(cx, |v, cx| {
+                            v.stations = Some(vec![]);
+                            v.manager.load_stations();
+                            cx.notify();
+                        })
+                    }),
+            )
             .child(Button::new("sets").small().label("Load set").on_click(move |_, _, cx| {
                 sets.update(cx, |v, cx| {
                     v.sets = Some(vec![]);
@@ -329,6 +388,80 @@ impl MainView {
     }
 }
 
+impl MainView {
+    fn station_list(&self, stations: &[Value], cx: &mut Context<Self>) -> impl IntoElement {
+        let close = cx.entity();
+        let loaded = self.manager.provider().is_some();
+        v_flex()
+            .id("stations")
+            .gap_1()
+            .p_2()
+            .max_h(px(320.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded_md()
+            .overflow_y_scrollbar()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(
+                        Label::new(match (loaded, stations.is_empty()) {
+                            (false, _) => "Load a tournament to follow its streams and stations",
+                            (true, true) => "Loading streams and stations…",
+                            _ => "Follow a stream or station: its sets load on this scoreboard as they come up",
+                        })
+                        .text_sm(),
+                    )
+                    .child(
+                        Button::new("close-stations")
+                            .small()
+                            .ghost()
+                            .label("Close")
+                            .on_click(move |_, _, cx| {
+                                close.update(cx, |v, cx| {
+                                    v.stations = None;
+                                    cx.notify();
+                                })
+                            }),
+                    ),
+            )
+            .children(stations.iter().enumerate().map(|(i, st)| {
+                let kind = if st["type"] == "stream" { "Stream" } else { "Station" };
+                let stream = st["stream"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map_or(String::new(), |s| format!(" · {s}"));
+                let pick = |next: bool| {
+                    let (me, mut st) = (cx.entity(), st.clone());
+                    st["wait_for_next"] = next.into();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        me.update(cx, |v, cx| {
+                            v.hub.track_station(v.current as i64 + 1, st.clone());
+                            v.stations = None;
+                            cx.notify();
+                        })
+                    }
+                };
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Label::new(format!("{kind} {}{stream}", py_str(&st["identifier"])))
+                            .text_sm()
+                            .flex_1(),
+                    )
+                    .child(Button::new(("track", i)).small().label("Follow").on_click(pick(false)))
+                    .child(
+                        Button::new(("track-next", i))
+                            .small()
+                            .ghost()
+                            .label("From its next set")
+                            .on_click(pick(true)),
+                    )
+            }))
+    }
+}
+
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let game = self.hub.ctx.game_codename().unwrap_or_default();
@@ -347,64 +480,70 @@ impl Render for MainView {
         }
         self.current = self.current.min(count.saturating_sub(1));
         let sets = self.sets.clone();
+        let stations = self.stations.clone();
         v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.top_bar(cx))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .child(
-                        v_flex()
-                            .id("left")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scrollbar()
-                            .child(self.sections(
-                                0,
-                                &[
-                                    "Scoreboards",
-                                    "Team Battle",
-                                    "Commentary",
-                                    "Stream Queue",
-                                    "Bracket",
-                                    "Player List",
-                                    "Tournament Info",
-                                ],
-                                cx,
-                            ))
-                            .map(|left| match self.section[0] {
-                                0 => left
-                                    .child(self.tabs(cx))
-                                    .children(sets.map(|s| div().p_2().child(self.set_list(&s, cx))))
-                                    .child(self.boards[self.current].clone()),
-                                1 => left.child(self.battle.clone()),
-                                2 => left.child(self.comms.clone()),
-                                3 => left.child(self.queue.clone()),
-                                4 => left.child(self.bracket.clone()),
-                                5 => left.child(self.list.clone()),
-                                _ => left.child(self.info.clone()),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("right")
-                            .w(px(380.))
-                            .flex_none()
-                            .h_full()
-                            .border_l_1()
-                            .border_color(cx.theme().border)
-                            .overflow_y_scrollbar()
-                            .child(self.sections(1, &["Ruleset", "Display"], cx))
-                            .map(|right| match self.section[1] {
-                                0 => right.child(self.ruleset.clone()),
-                                _ => right.child(self.display.clone()),
-                            }),
-                    ),
-            )
+            .when(self.page == 1, |c| c.child(div().flex_1().min_h_0().child(self.settings.clone())))
+            .when(self.page == 2, |c| c.child(div().flex_1().min_h_0().child(self.players.clone())))
+            .when(self.page == 0, |c| {
+                c.child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_start()
+                        .child(
+                            v_flex()
+                                .id("left")
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_y_scrollbar()
+                                .child(self.sections(
+                                    0,
+                                    &[
+                                        "Scoreboards",
+                                        "Team Battle",
+                                        "Commentary",
+                                        "Stream Queue",
+                                        "Bracket",
+                                        "Player List",
+                                        "Tournament Info",
+                                    ],
+                                    cx,
+                                ))
+                                .map(|left| match self.section[0] {
+                                    0 => left
+                                        .child(self.tabs(cx))
+                                        .children(sets.map(|s| div().p_2().child(self.set_list(&s, cx))))
+                                        .children(stations.map(|s| div().p_2().child(self.station_list(&s, cx))))
+                                        .child(self.boards[self.current].clone()),
+                                    1 => left.child(self.battle.clone()),
+                                    2 => left.child(self.comms.clone()),
+                                    3 => left.child(self.queue.clone()),
+                                    4 => left.child(self.bracket.clone()),
+                                    5 => left.child(self.list.clone()),
+                                    _ => left.child(self.info.clone()),
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("right")
+                                .w(px(380.))
+                                .flex_none()
+                                .h_full()
+                                .border_l_1()
+                                .border_color(cx.theme().border)
+                                .overflow_y_scrollbar()
+                                .child(self.sections(1, &["Ruleset", "Display"], cx))
+                                .map(|right| match self.section[1] {
+                                    0 => right.child(self.ruleset.clone()),
+                                    _ => right.child(self.display.clone()),
+                                }),
+                        ),
+                )
+            })
     }
 }

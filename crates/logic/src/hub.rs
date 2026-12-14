@@ -4,6 +4,7 @@ mod brackets;
 mod dashboard;
 mod report;
 mod stats;
+mod tracking;
 
 use crate::battle::TeamBattle;
 use crate::comms::Commentary;
@@ -24,6 +25,7 @@ use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock, Weak};
+pub use tracking::Tracking;
 
 pub struct Board {
     pub sb: Scoreboard,
@@ -36,6 +38,8 @@ pub struct Board {
     pub stats_seen: stats::Seen,
     /// The tab's name, "" for "Scoreboard <n>"
     pub name: String,
+    /// The set, stream or station it follows
+    pub track: Tracking,
 }
 
 impl Board {
@@ -66,6 +70,8 @@ pub struct Hub {
     pub reporting: crate::reporting::Reporting,
     pins: dashboard::Pins,
     pub info: Mutex<crate::info::TournamentInfo>,
+    /// When the completed sets were last pulled
+    pub last_pull: Mutex<f64>,
     pub players: Mutex<crate::player_list::PlayerList>,
     /// Tells the web clients what's shown, after a display change
     pub on_display: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
@@ -134,6 +140,7 @@ impl Hub {
             reporter,
             reporting,
             pins: Default::default(),
+            last_pull: Mutex::new(queue::now()),
             info: Mutex::new(crate::info::TournamentInfo::new(ctx.clone())),
             players: Mutex::new(crate::player_list::PlayerList::new(ctx.clone(), manager.clone())),
             ctx,
@@ -151,6 +158,24 @@ impl Hub {
             self.info.lock().update(data);
         }
         self.bracket_event(e);
+    }
+
+    /// A game loaded: the player list takes its players per team and characters per player.
+    fn game_tick(&self, last: &mut Option<String>) {
+        let game = self.ctx.game_codename().unwrap_or_default();
+        if last.as_ref() != Some(&game) {
+            *last = Some(game);
+            let size = |k: &str| {
+                self.ctx
+                    .state
+                    .get(&format!("game.defaults.{k}"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1) as usize
+            };
+            let mut l = self.players.lock();
+            l.set_players(size("players_per_team"));
+            l.set_characters(size("characters_per_player"));
+        }
     }
 
     /// Fills the player list from the event's standings, as many as it has slots. False without a tournament.
@@ -212,6 +237,7 @@ impl Hub {
             finished: vec![],
             stats_seen: Default::default(),
             name: String::new(),
+            track: Default::default(),
         });
         drop(boards);
         self.export_ruleset();
@@ -269,41 +295,6 @@ impl Hub {
             .get_mut((n - 1) as usize)
             .ok_or_else(|| ActionError::new(format!("Scoreboard {n} not found"), 404))?;
         Ok(f(b))
-    }
-
-    /// Loads a set from the tournament on a scoreboard.
-    pub fn load_set(&self, n: i64, set_id: Value, no_mains: bool) {
-        let Some(manager) = &self.manager else { return };
-        let me = self.me.clone();
-        let id = set_id.clone();
-        manager.get_match(n as u32, set_id, true, no_mains, move |data| {
-            let (Some(hub), Some(data)) = (me.upgrade(), data) else { return };
-            let _ = hub
-                .with(n, |b| {
-                    if b.set_id.as_ref() != Some(&id) {
-                        b.strike.initialize();
-                        b.sb.new_set(Some(&id));
-                    }
-                    b.set_id = Some(id.clone());
-                    let finished = data.get("state").and_then(Value::as_i64) == Some(3) && !b.finished.contains(&id);
-                    if finished {
-                        b.finished.push(id.clone());
-                    }
-                    let mut data = Value::from(data);
-                    if b.sb.hold_provider_results() {
-                        // The score here is ahead of start.gg's
-                        data.as_object_mut().map(|d| ["team1score", "team2score"].map(|k| d.remove(k)));
-                    }
-                    b.sb.applying = true;
-                    b.sb.change_set_data(&data);
-                    b.sb.apply_set_data(&data);
-                    b.sb.applying = false;
-                    hub.ctx.state.set(&b.sb.key("set_id"), id.clone());
-                    finished
-                })
-                .map(|finished| finished.then(|| hub.set_over(n, &id)));
-            hub.export_queue();
-        });
     }
 
     // ---------------------------------------------------- stream queue
@@ -392,9 +383,11 @@ impl Hub {
     pub fn start_timers(&self) {
         let me = self.me.clone();
         std::thread::spawn(move || {
-            let (mut last, mut bracket) = (0., queue::now());
+            let (mut last, mut bracket, mut game) = (0., queue::now(), None);
             while let Some(hub) = me.upgrade() {
+                hub.game_tick(&mut game);
                 hub.bracket_tick(&mut bracket);
+                hub.tracking_tick();
                 hub.stats_tick();
                 hub.report_tick();
                 crate::media::refresh(&hub.ctx, false);

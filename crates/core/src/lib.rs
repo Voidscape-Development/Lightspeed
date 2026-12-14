@@ -20,10 +20,17 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// The working directory, or the program's folder when it has no assets (a release opened
+    /// from a file manager starts elsewhere). The program then works from there.
     pub fn from_cwd() -> Self {
-        Paths {
-            root: std::env::current_dir().unwrap_or_default(),
-        }
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
+        let root = match exe {
+            Some(dir) if !cwd.join("assets").is_dir() && dir.join("assets").is_dir() => dir,
+            _ => cwd,
+        };
+        let _ = std::env::set_current_dir(&root);
+        Paths { root }
     }
     pub fn user_data(&self) -> PathBuf {
         self.root.join("user_data")

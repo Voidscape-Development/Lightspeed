@@ -211,14 +211,14 @@ impl Hub {
             },
             ("POST", ["game"]) => run("set_game", vec![b.clone()]),
             // Completed sets
-            ("POST", ["completed-sets", "pull"]) => match (&self.manager, provider) {
-                (Some(m), Some(_)) => {
-                    m.get_completed_sets();
-                    ok()
-                }
-                _ => status("NO_TOURNAMENT", 409),
-            },
-            ("POST", ["completed-sets", "auto"]) => status("NOT_SUPPORTED", 501),
+            ("POST", ["completed-sets", "pull"]) if self.pull_completed_sets() => ok(),
+            ("POST", ["completed-sets", "pull"]) => status("NO_TOURNAMENT", 409),
+            ("POST", ["completed-sets", "auto"]) => {
+                self.ctx
+                    .settings
+                    .set("general.completed_sets_auto_pull", b["enabled"].truthy().into());
+                ok()
+            }
             // Scoreboards
             ("POST", ["scoreboards", add @ ("add" | "remove")]) => {
                 if *add == "add" {
@@ -238,15 +238,13 @@ impl Hub {
                     None => status("NO_SCOREBOARD", 404),
                 }
             }
-            ("POST", ["scoreboards", n, "stop-tracking"]) => {
-                match number(&json!(n)).and_then(|n| self.with(n, |b| b.sb.key("auto_update")).ok()) {
-                    Some(key) => {
-                        self.ctx.state.set(&key, Value::Null);
-                        ok()
-                    }
-                    None => status("NO_SCOREBOARD", 404),
+            ("POST", ["scoreboards", n, "stop-tracking"]) => match number(&json!(n)).filter(|n| self.with(*n, |_| ()).is_ok()) {
+                Some(n) => {
+                    self.stop_tracking(n, false);
+                    ok()
                 }
-            }
+                None => status("NO_SCOREBOARD", 404),
+            },
             // Display controls
             ("POST", ["display", "groups"]) => {
                 self.display_do(|d| d.add_groups(&[b["name"].clone()]));
@@ -575,6 +573,7 @@ impl Hub {
     fn dashboard_status(&self, pin_set: bool) -> Reply {
         let provider = self.manager.as_ref().and_then(|m| m.provider());
         let loaded = provider.is_some();
+        let auto = self.pull_remaining();
         let scoreboards: Vec<Value> = self
             .boards
             .lock()
@@ -584,7 +583,8 @@ impl Hub {
             .collect();
         json!({
             "tournament": {"loaded": loaded, "url": provider.as_ref().map(|p| p.url()), "host": loaded.then_some("start.gg"), "provider": loaded.then_some("StartGG")},
-            "completedSets": {"enabled": false, "running": false, "remainingMs": null, "supported": loaded, "autoPull": false},
+            "completedSets": {"enabled": auto.is_some(), "running": false, "remainingMs": auto.map(|r| (r.max(0.) * 1000.) as i64),
+                "supported": loaded, "autoPull": auto.is_some()},
             "scoreboards": scoreboards, "pinSet": pin_set, "reporting": {"pending": self.reporting.store.pending_count()},
         })
         .into()

@@ -7,6 +7,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightspeed_logic::hub::{Board, Hub};
 use lightspeed_logic::scoreboard::{Pick, Player, save_player};
@@ -300,6 +301,21 @@ impl ScoreboardView {
             })
         });
         let games = cx.new(|cx| crate::games::GamesView::new(hub.clone(), n, &rev, window, cx));
+        // The tracking bar's countdowns
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let ticked = this.update(cx, |v, cx| {
+                    if v.hub.with(v.n, |b| b.track.data.is_some() || b.track.next.is_some()) == Ok(true) {
+                        cx.notify()
+                    }
+                });
+                if ticked.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
             games,
             hub,
@@ -336,6 +352,73 @@ impl ScoreboardView {
             )
             .children(self.cards[t].iter().cloned())
             .text_color(cx.theme().foreground)
+    }
+}
+
+impl ScoreboardView {
+    /// What the scoreboard follows, when its next update is, and a stream's or station's next set.
+    fn tracking(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let t = self.hub.with(self.n, |b| b.track.clone()).ok()?;
+        let mode = t.mode().map(str::to_string);
+        if mode.is_none() && t.next.is_none() {
+            return None;
+        }
+        let ident = t
+            .station
+            .as_ref()
+            .map(|s| lightspeed_core::json::py_str(&s["identifier"]))
+            .unwrap_or_default();
+        let what = match mode.as_deref() {
+            Some("stream") => format!("Following stream {ident}"),
+            Some("station") => format!("Following station {ident}"),
+            _ => "Keeping the set updated".into(),
+        };
+        let left = |at: f64| (at - lightspeed_logic::queue::now()).ceil().max(0.);
+        let when = t.next_run.map_or("updating…".into(), |at| format!("next update in {}s", left(at)));
+        let (n, stop, hold, load) = (self.n, self.hub.clone(), self.hub.clone(), self.hub.clone());
+        Some(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .p_2()
+                .rounded_md()
+                .bg(cx.theme().secondary)
+                .child(Label::new(format!("{what} · {when}")).text_sm().flex_1())
+                .children(t.next.map(|(data, at, held)| {
+                    let id = lightspeed_core::json::py_str(&data["id"]);
+                    let label = if held {
+                        format!("Next set {id}: held")
+                    } else {
+                        format!("Next set {id} in {}s", left(at))
+                    };
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(Label::new(label).text_sm())
+                        .when(!held, |c| {
+                            c.child(
+                                Button::new("hold")
+                                    .small()
+                                    .ghost()
+                                    .label("Hold")
+                                    .on_click(move |_, _, _| hold.next_set(n, false)),
+                            )
+                        })
+                        .child(
+                            Button::new("load-next")
+                                .small()
+                                .label("Load now")
+                                .on_click(move |_, _, _| load.next_set(n, true)),
+                        )
+                }))
+                .child(
+                    Button::new("stop")
+                        .small()
+                        .ghost()
+                        .label("Stop")
+                        .on_click(move |_, _, _| stop.stop_tracking(n, true)),
+                ),
+        )
     }
 }
 
@@ -386,6 +469,7 @@ impl Render for ScoreboardView {
         v_flex()
             .gap_3()
             .p_3()
+            .children(self.tracking(cx))
             .child(
                 h_flex()
                     .gap_2()

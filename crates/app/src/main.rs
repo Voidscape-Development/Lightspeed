@@ -8,6 +8,7 @@ mod panels;
 mod queue;
 mod ruleset;
 mod scoreboard;
+mod settings;
 mod ui;
 
 use gpui_kit::*;
