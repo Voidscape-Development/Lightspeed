@@ -2,8 +2,7 @@
 
 use crate::scoreboard::Rev;
 use crate::ui::{self, Picker};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::Select;
@@ -20,7 +19,6 @@ pub struct RulesetView {
     /// The scoreboard whose stage strike is shown
     pub n: i64,
     name: Entity<InputState>,
-    order: Entity<InputState>,
     saved: Picker,
     game: String,
 }
@@ -39,11 +37,7 @@ fn saved_rulesets() -> Vec<Value> {
 impl RulesetView {
     pub fn new(hub: Arc<Hub>, rev: &Entity<Rev>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(rev, |_, _, cx| cx.notify()).detach();
-        let name = ui::text("Ruleset name", window, cx, |this: &mut Self, v, _, _| this.change(|r| r.name = v));
-        let order = ui::text("Strike order, e.g. 1, 2, 1", window, cx, |this: &mut Self, v, _, _| {
-            let order = v.split([',', ' ']).filter_map(|s| s.trim().parse().ok()).collect();
-            this.change(|r| r.strike_order = order);
-        });
+        let name = ui::text("Ruleset Name", window, cx, |this: &mut Self, v, _, _| this.change(|r| r.name = v));
         let saved = ui::picker(vec![], window, cx, |this: &mut Self, name, _, _| {
             let game = this.hub.ctx.game_codename().unwrap_or_default();
             let stages = this.hub.stages();
@@ -58,7 +52,6 @@ impl RulesetView {
             hub,
             n: 1,
             name,
-            order,
             saved,
             game: String::new(),
         }
@@ -99,94 +92,236 @@ impl Render for RulesetView {
             ui::set_items(&self.saved, names, window, cx);
         }
         ui::sync(&self.name, &ruleset.name, window, cx);
-        let order = ruleset.strike_order.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
-        if self
-            .order
-            .read(cx)
-            .value()
-            .split([',', ' '])
-            .filter_map(|s| s.trim().parse().ok())
-            .collect::<Vec<usize>>()
-            != ruleset.strike_order
-        {
-            ui::sync(&self.order, &order, window, cx);
-        }
-        let hub = self.hub.clone();
-        let stages = self.hub.stages().into_iter().map(|s| {
-            let code = s["codename"].as_str().unwrap_or("").to_string();
-            let kind = if ruleset.neutral.contains(&code) {
-                "Neutral"
-            } else if ruleset.counterpick.contains(&code) {
-                "Counterpick"
-            } else {
-                "—"
-            };
+        let theme = cx.theme().clone();
+        let (muted, blue) = (theme.muted_foreground, Hsla::from(rgb(0x4f8cff)));
+        let hub = &self.hub;
+        // A click handler changing the ruleset
+        let alter = |f: Box<dyn Fn(&mut Ruleset)>| {
             let hub = hub.clone();
-            h_flex()
-                .justify_between()
-                .child(Label::new(s["display_name"].as_str().or(s["name"].as_str()).unwrap_or(&code).to_string()).text_sm())
+            move |_: &ClickEvent, _: &mut Window, _: &mut App| {
+                let mut r = hub.ruleset.lock().clone();
+                f(&mut r);
+                hub.set_ruleset(r);
+            }
+        };
+        let all = hub.stages();
+        let stages = all.iter().map(|s| {
+            let code = s["codename"].as_str().unwrap_or("").to_string();
+            let (kind, color) = if ruleset.neutral.contains(&code) {
+                ("Neutral", theme.primary)
+            } else if ruleset.counterpick.contains(&code) {
+                ("Counterpick", blue)
+            } else {
+                ("Not used", theme.border)
+            };
+            let name = s["display_name"].as_str().or(s["name"].as_str()).unwrap_or(&code).to_string();
+            v_flex()
+                .id(SharedString::from(format!("stage-{code}")))
+                .w(px(168.))
+                .px_2()
+                .py_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(color)
+                .hover(|s| s.bg(theme.muted))
+                .child(div().text_sm().truncate().child(name))
                 .child(
-                    Button::new(SharedString::from(format!("stage-{code}")))
-                        .small()
-                        .label(kind)
-                        .on_click(move |_, _, _| {
-                            let mut r = hub.ruleset.lock().clone();
-                            let (in_neutral, in_cp) = (r.neutral.contains(&code), r.counterpick.contains(&code));
-                            r.neutral.retain(|c| c != &code);
-                            r.counterpick.retain(|c| c != &code);
-                            match (in_neutral, in_cp) {
-                                (false, false) => r.neutral.push(code.clone()),
-                                (true, _) => r.counterpick.push(code.clone()),
-                                _ => {}
-                            }
-                            hub.set_ruleset(r);
-                        }),
+                    div()
+                        .text_xs()
+                        .text_color(if kind == "Not used" { muted } else { color })
+                        .child(kind),
+                )
+                // not used -> neutral -> counterpick
+                .on_click(alter(Box::new(move |r| {
+                    let (neutral, counterpick) = (r.neutral.contains(&code), r.counterpick.contains(&code));
+                    r.neutral.retain(|c| c != &code);
+                    r.counterpick.retain(|c| c != &code);
+                    match (neutral, counterpick) {
+                        (false, false) => r.neutral.push(code.clone()),
+                        (true, _) => r.counterpick.push(code.clone()),
+                        _ => {}
+                    }
+                })))
+        });
+        let count = |n: usize, what: &str, color: Hsla| {
+            Label::new(format!("{n} {what}"))
+                .text_sm()
+                .font_weight(FontWeight::BOLD)
+                .text_color(color)
+        };
+        let unused = all.len().saturating_sub(ruleset.neutral.len() + ruleset.counterpick.len());
+        let steps = ruleset.strike_order.iter().enumerate().map(|(i, &n)| {
+            let player = if i % 2 == 0 { "A" } else { "B" };
+            let h = hub.clone();
+            h_flex()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .w_5()
+                        .rounded(px(4.))
+                        .bg(theme.muted)
+                        .text_center()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .child(player),
+                )
+                .child(Label::new(format!("Player {player} strikes")).text_sm().flex_1())
+                .child(
+                    div()
+                        .w(px(70.))
+                        .flex()
+                        .child(ui::spin(format!("step-{i}"), n as i64, move |d, _, _| {
+                            let mut r = h.ruleset.lock().clone();
+                            r.strike_order[i] = (n as i64 + d).max(1) as usize;
+                            h.set_ruleset(r);
+                        })),
+                )
+                .child(
+                    Button::new(("step-x", i))
+                        .xsmall()
+                        .icon(ui::icon("cancel"))
+                        .tooltip("Remove this step")
+                        .on_click(alter(Box::new(move |r| {
+                            r.strike_order.remove(i);
+                        }))),
                 )
         });
-        let toggle = |id: &'static str, label: &'static str, on: bool, f: fn(&mut Ruleset, bool)| {
-            let hub = self.hub.clone();
-            Checkbox::new(id).label(label).checked(on).on_click(move |c, _, _| {
-                let mut r = hub.ruleset.lock().clone();
-                f(&mut r, *c);
-                hub.set_ruleset(r);
-            })
+        let clause = match (ruleset.use_dsr, ruleset.use_mdsr) {
+            (_, true) => 2,
+            (true, _) => 1,
+            _ => 0,
         };
+        let clauses = ["No DSR", "DSR", "MDSR"].into_iter().enumerate().map(|(i, label)| {
+            let button = Button::new(("clause", i)).small().flex_1().label(label);
+            if i == clause { button.primary() } else { button }
+                .on_click(alter(Box::new(move |r| (r.use_dsr, r.use_mdsr) = (i == 1, i == 2))))
+        });
         let bans = {
-            let hub = self.hub.clone();
-            ui::stepper("bans", "Bans after game 1", ruleset.ban_count as i64, move |d, _, _| {
+            let hub = hub.clone();
+            ui::spin("bans", ruleset.ban_count as i64, move |d, _, _| {
                 let mut r = hub.ruleset.lock().clone();
                 r.ban_count = (r.ban_count as i64 + d).max(0) as usize;
                 hub.set_ruleset(r);
             })
         };
-        let me = cx.entity();
+        let (me, restart, n) = (cx.entity(), hub.clone(), self.n);
+        let bold = |text: &'static str| Label::new(text).text_sm().font_weight(FontWeight::BOLD);
+        let page = |name: &'static str, path: &str| {
+            h_flex()
+                .gap_3()
+                .child(Label::new(name).text_sm().text_color(muted).w(px(110.)))
+                .child(ui::web_link(hub, path))
+        };
         v_flex()
-            .gap_2()
+            .gap_3()
             .p_3()
-            .child(Label::new("Ruleset").text_lg())
             .child(
                 h_flex()
-                    .gap_1()
-                    .child(div().flex_1().child(Select::new(&self.saved).small().placeholder("Saved rulesets"))),
+                    .gap_2()
+                    .child(bold("Ruleset"))
+                    .child(
+                        div()
+                            .w(px(220.))
+                            .child(Select::new(&self.saved).small().placeholder("Saved rulesets")),
+                    )
+                    .child(bold("Name"))
+                    .child(div().flex_1().child(Input::new(&self.name).small()))
+                    .child(
+                        Button::new("save-ruleset")
+                            .small()
+                            .icon(ui::icon("save"))
+                            .label("Save")
+                            .on_click(move |_, _, cx| me.read(cx).save()),
+                    )
+                    .child(
+                        Button::new("restart")
+                            .small()
+                            .icon(ui::icon("undo"))
+                            .label("Restart stage strike")
+                            .on_click(move |_, _, _| drop(restart.with(n, |b| b.strike.initialize()))),
+                    ),
             )
-            .child(
-                h_flex().gap_1().child(div().flex_1().child(Input::new(&self.name).small())).child(
-                    Button::new("save-ruleset")
-                        .small()
-                        .label("Save")
-                        .on_click(move |_, _, cx| me.read(cx).save()),
-                ),
-            )
-            .child(Input::new(&self.order).small())
-            .child(bans)
             .child(
                 h_flex()
                     .gap_3()
-                    .child(toggle("dsr", "DSR", ruleset.use_dsr, |r, c| r.use_dsr = c))
-                    .child(toggle("mdsr", "MDSR", ruleset.use_mdsr, |r, c| r.use_mdsr = c)),
+                    .items_start()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
+                            .child(
+                                ui::card("Stages", "", cx)
+                                    .min_h(px(300.))
+                                    .child(
+                                        h_flex()
+                                            .gap_3()
+                                            .child(count(ruleset.neutral.len(), "neutral", theme.primary))
+                                            .child(count(ruleset.counterpick.len(), "counterpick", blue))
+                                            .child(count(unused, "not used", muted)),
+                                    )
+                                    .child(
+                                        Label::new(
+                                            "Click a stage to change it: not used → neutral (game 1) → counterpick (the following games).",
+                                        )
+                                        .text_sm(),
+                                    )
+                                    .child(h_flex().gap_2().flex_wrap().children(stages)),
+                            )
+                            .child(
+                                ui::card("Stage strike page", "Open it on a phone or tablet on the same network.", cx)
+                                    .child(page("Stage strike", ""))
+                                    .child(page("Characters only", &format!("character-select?scoreboard={n}"))),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .w(px(370.))
+                            .flex_none()
+                            .gap_3()
+                            .child(
+                                ui::card("Game 1 striking", "strike order", cx)
+                                    .children(steps)
+                                    .child(
+                                        Button::new("add-step")
+                                            .small()
+                                            .label("+ Add a step")
+                                            .on_click(alter(Box::new(|r| r.strike_order.push(1)))),
+                                    )
+                                    .child(
+                                        Label::new("A wins rock-paper-scissors and strikes first; the players then take turns.")
+                                            .text_sm()
+                                            .text_color(muted),
+                                    ),
+                            )
+                            .child(
+                                ui::card("Bans after each game", "by the game's winner", cx).child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(Label::new("Winner bans").text_sm().flex_1())
+                                        .child(div().w(px(70.)).flex().child(bans))
+                                        .child(Label::new("stages").text_sm().text_color(muted)),
+                                ),
+                            )
+                            .child(
+                                ui::card("Stage clause", "", cx).child(h_flex().gap_1().children(clauses)).child(
+                                    Label::new(match clause {
+                                        0 => "Any stage can be picked again during the set.",
+                                        1 => "A player can't pick a stage they already won on during the set.",
+                                        _ => "A player can't pick the last stage they won on.",
+                                    })
+                                    .text_sm()
+                                    .text_color(muted),
+                                ),
+                            )
+                            .child(self.strike(cx)),
+                    ),
             )
-            .child(v_flex().gap_1().children(stages))
-            .child(self.strike(cx))
     }
 }
 
@@ -214,15 +349,10 @@ impl RulesetView {
                 let _ = hub.with(n, f);
             })
         };
-        v_flex()
-            .gap_1()
-            .pt_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(Label::new(format!("Stage strike · scoreboard {n}")).text_sm())
+        ui::card("Stage strike", &format!("scoreboard {n}"), cx)
             .child(
                 Label::new(summary.unwrap_or_default())
-                    .text_xs()
+                    .text_sm()
                     .text_color(cx.theme().muted_foreground),
             )
             .child(
@@ -232,8 +362,7 @@ impl RulesetView {
                     .child(act("rps1", "RPS: team 1", |b| b.strike.rps_result(0)))
                     .child(act("rps2", "RPS: team 2", |b| b.strike.rps_result(1)))
                     .child(act("undo", "Undo", |b| b.strike.undo()))
-                    .child(act("redo", "Redo", |b| b.strike.redo()))
-                    .child(act("restart", "Restart", |b| b.strike.initialize())),
+                    .child(act("redo", "Redo", |b| b.strike.redo())),
             )
     }
 }

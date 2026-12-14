@@ -3,7 +3,7 @@
 
 use crate::scoreboard::Rev;
 use crate::ui::{self, Picker};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
@@ -39,6 +39,8 @@ pub struct BracketView {
     groups: Vec<(SharedString, Value, Value)>,
     channel: Entity<InputState>,
     slots: Vec<Entity<InputState>>,
+    /// Whether the phases' own controls are shown: building them, and loading them from start.gg
+    editing: bool,
 }
 
 impl BracketView {
@@ -66,6 +68,7 @@ impl BracketView {
             groups: vec![],
             channel,
             slots: vec![],
+            editing: false,
         }
     }
 
@@ -77,9 +80,11 @@ impl BracketView {
             .on_click(move |_, _, _| hub.brackets_do(&f))
     }
 
-    fn focus_btn(&self, id: &'static str, label: &str, f: impl Fn(&mut Channel) + 'static) -> Button {
+    /// One of the focus modes; `active` is the one the channel shows.
+    fn focus_btn(&self, id: &'static str, label: &str, active: bool, f: impl Fn(&mut Channel) + 'static) -> Button {
         let hub = self.hub.clone();
-        Button::new(id).small().label(label.to_string()).on_click(move |_, _, _| {
+        let button = Button::new(id).small().label(label.to_string());
+        if active { button.primary() } else { button }.on_click(move |_, _, _| {
             let c = hub.brackets.lock().focus.current.clone();
             hub.focus_do(&c, &f);
         })
@@ -92,9 +97,9 @@ impl BracketView {
         let (add, remove) = (cx.entity(), self.hub.clone());
         h_flex()
             .gap_1()
-            .items_center()
             .child(
                 TabBar::new("channels")
+                    .underline()
                     .selected_index(current)
                     .children(
                         names
@@ -106,14 +111,20 @@ impl BracketView {
                         hub.brackets_do(|b| b.focus.current = name.clone());
                     }),
             )
-            .child(div().w(px(140.)).child(Input::new(&self.channel).small()))
-            .child(Button::new("ch-add").small().label("Add channel").on_click(move |_, window, cx| {
-                add.update(cx, |v, cx| {
-                    let name = v.channel.read(cx).value().to_string();
-                    v.hub.brackets_do(|b| drop(b.focus.add(&name, None)));
-                    v.channel.update(cx, |s, cx| s.set_value("", window, cx));
-                })
-            }))
+            .child(div().w(px(120.)).child(Input::new(&self.channel).small()))
+            .child(
+                Button::new("ch-add")
+                    .small()
+                    .label("+")
+                    .tooltip("Add a channel")
+                    .on_click(move |_, window, cx| {
+                        add.update(cx, |v, cx| {
+                            let name = v.channel.read(cx).value().to_string();
+                            v.hub.brackets_do(|b| drop(b.focus.add(&name, None)));
+                            v.channel.update(cx, |s, cx| s.set_value("", window, cx));
+                        })
+                    }),
+            )
             .when(b.focus.current != "main", |r| {
                 r.child(Button::new("ch-remove").small().label("Remove channel").on_click(move |_, _, _| {
                     let state = remove.ctx.state.clone();
@@ -127,6 +138,8 @@ impl BracketView {
 
     fn match_card(&self, b: &Bracket, m: &Match, players: &str, phase: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let state = &self.hub.ctx.state;
+        let theme = cx.theme().clone();
+        let (muted, raised) = (theme.muted_foreground, theme.muted);
         let row = |slot: usize| {
             let p = m.players[slot];
             let name = if p > 0 {
@@ -149,71 +162,99 @@ impl BracketView {
                 }
             };
             let key = format!("{}-{slot}", m.id);
+            let seed = if p > 0 { b.seed_of(p).to_string() } else { String::new() };
             h_flex()
+                .h_6()
                 .gap_1()
-                .items_center()
-                .child(Label::new(name).text_xs().flex_1().when(won, |l| l.font_weight(FontWeight::BOLD)))
-                .child(Label::new(m.score[slot].to_string()).text_xs())
+                .child(Label::new(seed).text_xs().text_color(muted).w_5())
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .truncate()
+                        .when(won, |l| l.font_weight(FontWeight::BOLD))
+                        .when(p <= 0, |l| l.italic().text_color(muted))
+                        .child(name),
+                )
                 .when(p > 0, |r| {
                     r.child(
-                        Button::new(SharedString::from(format!("{key}-up")))
-                            .xsmall()
-                            .label("+")
-                            .on_click(edit(|b, id, s, _| b.set_score(id, s, b.m(id).score[s] + 1), 0)),
-                    )
-                    .child(
                         Button::new(SharedString::from(format!("{key}-win")))
                             .xsmall()
+                            .ghost()
                             .label("W")
+                            .tooltip("Wins the set")
                             .on_click(edit(|b, id, s, _| b.set_winner(id, Some(s)), 0)),
                     )
                 })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{key}-up")))
+                        .w_7()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(raised)
+                        .text_sm()
+                        .when(p > 0, |d| {
+                            d.child(m.score[slot].to_string())
+                                .on_click(edit(|b, id, s, _| b.set_score(id, s, b.m(id).score[s] + 1), 0))
+                        }),
+                )
         };
         let (hub, phase, id) = (self.hub.clone(), phase.to_string(), m.id.clone());
-        v_flex()
-            .w(px(220.))
-            .p_1()
-            .gap_0p5()
+        h_flex()
+            .id(SharedString::from(format!("{}-set", m.id)))
+            .w(px(226.))
+            .bg(theme.popover)
             .border_1()
-            .border_color(if m.projected { cx.theme().border } else { cx.theme().input })
-            .rounded_md()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .overflow_hidden()
+            .child(Label::new(m.identifier.clone()).text_xs().text_color(muted).w_6().text_center())
             .child(
-                h_flex()
-                    .justify_between()
-                    .child(Label::new(m.identifier.clone()).text_xs().text_color(cx.theme().muted_foreground))
-                    .when(m.finished || m.score != [0, 0], |r| {
-                        r.child(
-                            Button::new(SharedString::from(format!("{}-clear", m.id)))
-                                .xsmall()
-                                .label("Clear")
-                                .on_click(move |_, _, _| {
-                                    hub.brackets_do(|bs| {
-                                        if let Some(br) = bs.tournament.phase_mut(&phase).and_then(|p| p.bracket.as_mut()) {
-                                            br.clear_result(&id)
-                                        }
-                                    })
-                                }),
-                        )
-                    }),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(row(0).border_b_1().border_color(raised))
+                    .child(row(1)),
             )
-            .child(row(0))
-            .child(row(1))
+            // Right-click: back to an unplayed set
+            .on_mouse_down(MouseButton::Right, move |_, _, _| {
+                hub.brackets_do(|bs| {
+                    if let Some(br) = bs.tournament.phase_mut(&phase).and_then(|p| p.bracket.as_mut()) {
+                        br.clear_result(&id)
+                    }
+                })
+            })
+    }
+
+    /// A side's rounds as columns, its sets spread out as a bracket's are.
+    fn side(&self, b: &Bracket, side: &str, players: &str, phase: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let columns = b.columns(side, false).into_iter().map(|col| {
+            let column = col[0].column;
+            let sets = col
+                .into_iter()
+                .map(|m| self.match_card(b, m, players, phase, cx).into_any_element());
+            v_flex()
+                .gap_2()
+                .child(Label::new(b.round_name(side, column)).text_sm().font_weight(FontWeight::BOLD))
+                .child(v_flex().flex_1().gap_2().justify_around().children(sets.collect::<Vec<_>>()))
+                .into_any_element()
+        });
+        columns.collect()
     }
 
     fn bracket(&self, b: &Bracket, players: &str, phase: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let has = |side: &&str| b.matches.values().any(|m| m.side == **side);
+        // The grand final follows the winners side, on its row
+        let rows = [&SIDES[..2], &SIDES[2..3], &SIDES[3..4], &SIDES[4..]];
         v_flex()
-            .gap_3()
-            .children(SIDES.iter().filter(|s| b.matches.values().any(|m| m.side == **s)).map(|side| {
-                h_flex()
-                    .gap_2()
-                    .items_start()
-                    .children(b.columns(side, false).into_iter().map(|col| {
-                        let column = col[0].column;
-                        v_flex()
-                            .gap_1()
-                            .child(Label::new(b.round_name(side, column)).text_xs().font_weight(FontWeight::SEMIBOLD))
-                            .children(col.into_iter().map(|m| self.match_card(b, m, players, phase, cx)))
-                    }))
+            .gap_8()
+            .p_4()
+            .children(rows.into_iter().filter(|sides| sides.iter().any(has)).map(|sides| {
+                let columns: Vec<_> = sides.iter().flat_map(|side| self.side(b, side, players, phase, cx)).collect();
+                h_flex().gap_12().items_stretch().children(columns)
             }))
     }
 
@@ -341,79 +382,128 @@ impl Render for BracketView {
         );
         let follow = focus["scoreboard"].as_i64().unwrap_or(1);
         let tour = settings.get("bracket_focus_tour_interval").unwrap_or(json!(8));
+        let theme = cx.theme().clone();
+        let mode = py_str(&focus["mode"]);
+        let side = py_str(&focus["side"]);
+        let showing = match (mode.as_str(), py_str(&focus["label"])) {
+            ("all" | "None" | "", _) => "Showing the whole bracket".to_string(),
+            (mode, label) if label.is_empty() || label == "None" => format!("Showing: {mode}"),
+            (_, label) => format!("Showing {label}"),
+        };
+        let kind_name = phase.as_ref().and_then(|p| p.bracket.as_ref()).map(|br| br.kind.clone());
+        let kind_name = KINDS.iter().find(|k| Some(k.1) == kind_name.as_deref()).map(|k| k.0);
+        let source = match (local, self.manager.provider().is_some(), fetching) {
+            (true, ..) => "Built here",
+            (_, false, _) => "start.gg · No tournament loaded",
+            (_, _, true) => "start.gg · Updating…",
+            _ => "start.gg",
+        };
+        let swiss = phase.as_ref().and_then(|p| p.bracket.as_ref()).is_some_and(|br| br.kind == SWISS);
+        let state = self.hub.ctx.state.clone();
+        let (state1, state2, h1, h2) = (state.clone(), state, self.hub.clone(), self.hub.clone());
         v_flex()
             .id("bracket")
-            .gap_2()
-            .p_2()
-            .child(channels)
             .child(
                 h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(Label::new("Phase").text_sm())
-                    .child(div().w(px(220.)).child(Select::new(&self.phase).small()))
-                    .child(div().w(px(170.)).child(Select::new(&self.kind).small().placeholder("Type")))
-                    .child(Button::new("new-phase").small().label("New phase").on_click(move |_, _, cx| {
-                        let picked = kind.read(cx).selected_value().cloned().unwrap_or_default();
-                        let k = KINDS.iter().find(|k| k.0 == picked.as_ref()).map_or(DOUBLE, |k| k.1);
-                        hub2.brackets_do(|b| drop(b.new_phase(k, None)));
-                    }))
-                    .child(self.btn("rebuild", "Rebuild", |b| b.rebuild()))
-                    .child(self.btn("remove-phase", "Remove", |b| {
-                        if let Some(id) = b.current_phase().map(|p| p.id.clone()) {
-                            b.remove_phase(&id)
-                        }
-                    }))
-                    .when(
-                        phase.as_ref().and_then(|p| p.bracket.as_ref()).is_some_and(|br| br.kind == SWISS),
-                        |r| {
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .child(channels)
+                    .child(div().w(px(1.)).h_6().bg(theme.border))
+                    .child(div().w(px(200.)).child(Select::new(&self.phase).small().placeholder("Phase")))
+                    .children(kind_name.map(|k| div().px_2().py_0p5().rounded(theme.radius).bg(theme.muted).text_xs().child(k)))
+                    .child(
+                        Button::new("edit-phases")
+                            .small()
+                            .icon(ui::icon("pencil"))
+                            .tooltip("Build phases here, or load them from start.gg")
+                            .when(self.editing, |b| b.primary())
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.editing = !v.editing;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .px_3()
+                            .py_1()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_sm()
+                            .child(div().size_2().rounded_full().bg(theme.muted_foreground.opacity(0.5)))
+                            .child(source),
+                    ),
+            )
+            .when(self.editing, |c| {
+                c.child(
+                    h_flex()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .flex_wrap()
+                        .child(div().w(px(170.)).child(Select::new(&self.kind).small().placeholder("Type")))
+                        .child(Button::new("new-phase").small().label("New phase").on_click(move |_, _, cx| {
+                            let picked = kind.read(cx).selected_value().cloned().unwrap_or_default();
+                            let k = KINDS.iter().find(|k| k.0 == picked.as_ref()).map_or(DOUBLE, |k| k.1);
+                            hub2.brackets_do(|b| drop(b.new_phase(k, None)));
+                        }))
+                        .child(self.btn("rebuild", "Rebuild", |b| b.rebuild()))
+                        .child(self.btn("remove-phase", "Remove", |b| {
+                            if let Some(id) = b.current_phase().map(|p| p.id.clone()) {
+                                b.remove_phase(&id)
+                            }
+                        }))
+                        .when(swiss, |r| {
                             r.child(self.btn("pair", "Pair next round", |b| {
                                 if let Some(br) = b.current_phase_mut().and_then(|p| p.bracket.as_mut()) {
                                     br.pair_next_round();
                                 }
                             }))
-                        },
-                    ),
-            )
+                        })
+                        .child(div().w(px(1.)).h_6().mx_2().bg(theme.border))
+                        .child(Label::new("start.gg").text_sm().font_weight(FontWeight::BOLD))
+                        .child(
+                            Button::new("get-phases")
+                                .small()
+                                .label("Get phases")
+                                .on_click(move |_, _, _| mgr.get_tournament_phases()),
+                        )
+                        .child(div().w(px(260.)).child(Select::new(&self.group).small().placeholder("Phase group")))
+                        .child(Button::new("load-group").small().label("Load").on_click(move |_, _, cx| {
+                            let v = me.read(cx);
+                            let picked = v.group.read(cx).selected_value().cloned().unwrap_or_default();
+                            if let Some((_, p, g)) = v.groups.iter().find(|g| g.0 == picked) {
+                                v.hub.load_phase_group(p, g);
+                            }
+                        }))
+                        .child(
+                            Button::new("update-sets")
+                                .small()
+                                .label(if fetching { "Updating…" } else { "Update sets" })
+                                .on_click(move |_, _, _| {
+                                    hub3.refresh_bracket_sets();
+                                }),
+                        )
+                        .child(
+                            Checkbox::new("auto-sets")
+                                .label("Auto update")
+                                .checked(auto)
+                                .on_click(move |on, _, _| settings.set("general.bracket_auto_update", (*on).into())),
+                        ),
+                )
+                .children(roster.map(|r| div().px_2().child(ui::group("PLAYERS", cx).child(r))))
+            })
             .child(
                 h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(Label::new("start.gg").text_sm())
-                    .child(
-                        Button::new("get-phases")
-                            .small()
-                            .label("Get phases")
-                            .on_click(move |_, _, _| mgr.get_tournament_phases()),
-                    )
-                    .child(div().w(px(260.)).child(Select::new(&self.group).small().placeholder("Phase group")))
-                    .child(Button::new("load-group").small().label("Load").on_click(move |_, _, cx| {
-                        let v = me.read(cx);
-                        let picked = v.group.read(cx).selected_value().cloned().unwrap_or_default();
-                        if let Some((_, p, g)) = v.groups.iter().find(|g| g.0 == picked) {
-                            v.hub.load_phase_group(p, g);
-                        }
-                    }))
-                    .child(
-                        Button::new("update-sets")
-                            .small()
-                            .label(if fetching { "Updating…" } else { "Update sets" })
-                            .on_click(move |_, _, _| {
-                                hub3.refresh_bracket_sets();
-                            }),
-                    )
-                    .child(
-                        Checkbox::new("auto-sets")
-                            .label("Auto update")
-                            .checked(auto)
-                            .on_click(move |on, _, _| settings.set("general.bracket_auto_update", (*on).into())),
-                    ),
-            )
-            .child({
-                let (h1, h2) = (self.hub.clone(), self.hub.clone());
-                h_flex()
                     .gap_2()
-                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .bg(theme.popover)
+                    .border_y_1()
+                    .border_color(theme.border)
                     .child(
                         Checkbox::new("limit")
                             .label("Top")
@@ -425,18 +515,18 @@ impl Render for BracketView {
                                 })
                             }),
                     )
-                    .when_some(limit, |r, l| {
-                        let h = self.hub.clone();
-                        r.child(ui::stepper("limit-n", "", l, move |d, _, _| {
+                    .child(div().w(px(70.)).flex().child({
+                        let (h, l) = (self.hub.clone(), limit.unwrap_or(8));
+                        ui::spin("limit-n", l, move |d, _, _| {
                             h.brackets_do(|b| {
                                 let c = b.focus.current.clone();
                                 b.focus.channels[&c].limit = Some((l + d).max(2));
                             })
-                        }))
-                    })
+                        })
+                    }))
                     .child(
                         Checkbox::new("projected")
-                            .label("Projected winners")
+                            .label("Projected")
                             .checked(projected)
                             .on_click(move |on, _, _| {
                                 h2.brackets_do(|b| {
@@ -445,41 +535,59 @@ impl Render for BracketView {
                                 })
                             }),
                     )
-            })
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(Label::new("Focus").text_sm())
-                    .child(self.focus_btn("f-all", "All", |c| c.set(&json!({"mode": "all"}))))
-                    .child(self.focus_btn("f-winners", "Winners", |c| c.set(&json!({"mode": "side", "side": "winners"}))))
-                    .child(self.focus_btn("f-losers", "Losers", |c| c.set(&json!({"mode": "side", "side": "losers"}))))
-                    .child({
-                        let state = self.hub.ctx.state.clone();
-                        self.focus_btn("f-prev", "◀ Round", move |c| c.move_round(-1, &state))
-                    })
-                    .child({
-                        let state = self.hub.ctx.state.clone();
-                        self.focus_btn("f-next", "Round ▶", move |c| c.move_round(1, &state))
-                    })
-                    .child(self.focus_btn("f-follow", &format!("Follow scoreboard {follow}"), move |c| {
-                        c.set(&json!({"mode": "follow", "scoreboard": follow}))
-                    }))
-                    .child(self.focus_btn("f-tour", "Tour", move |c| c.set(&json!({"mode": "tour", "interval": tour}))))
                     .child(
-                        Label::new(format!("{} {}", py_str(&focus["mode"]), py_str(&focus["label"])))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
+                        Label::new("Focus")
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_0p5()
+                            .child(self.focus_btn("f-all", "Whole", mode == "all", |c: &mut Channel| c.set(&json!({"mode": "all"}))))
+                            .child(self.focus_btn("f-winners", "Winners", side == "winners", |c: &mut Channel| {
+                                c.set(&json!({"mode": "side", "side": "winners"}))
+                            }))
+                            .child(self.focus_btn("f-losers", "Losers", side == "losers", |c: &mut Channel| {
+                                c.set(&json!({"mode": "side", "side": "losers"}))
+                            }))
+                            .child(
+                                self.focus_btn("f-prev", "", false, move |c: &mut Channel| c.move_round(-1, &state1))
+                                    .icon(ui::icon("arrow_left"))
+                                    .tooltip("The round before"),
+                            )
+                            .child(self.focus_btn("f-next", "Round", mode == "round", move |c: &mut Channel| c.move_round(1, &state2)))
+                            .child(
+                                self.focus_btn("f-follow", "Follow", mode == "follow", move |c: &mut Channel| {
+                                    c.set(&json!({"mode": "follow", "scoreboard": follow}))
+                                })
+                                .tooltip(format!("Follows the set on scoreboard {follow}")),
+                            )
+                            .child(self.focus_btn("f-tour", "Tour", mode == "tour", move |c: &mut Channel| {
+                                c.set(&json!({"mode": "tour", "interval": tour}))
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme.radius)
+                            .bg(theme.accent)
+                            .text_color(theme.link)
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .child(showing),
                     ),
             )
-            .children(roster)
             .when_some(phase.and_then(|p| p.bracket.map(|b| (p.id, b))), |c, (id, br)| {
-                c.when(br.is_pool(), |c| c.child(self.standings(&br, &players))).child(
-                    div()
-                        .id("bracket-scroll")
-                        .overflow_x_scrollbar()
-                        .child(self.bracket(&br, &players, &id, cx)),
-                )
+                c.when(br.is_pool(), |c| c.child(div().p_4().child(self.standings(&br, &players))))
+                    .child(
+                        div()
+                            .id("bracket-scroll")
+                            .overflow_x_scrollbar()
+                            .child(self.bracket(&br, &players, &id, cx)),
+                    )
             })
     }
 }

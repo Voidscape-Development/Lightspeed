@@ -214,14 +214,21 @@ pub fn stepper(
         .child(div().w(px(74.)).flex().child(spin(id, value, on_step)))
 }
 
-/// A line pointing at one of the web pages, e.g. "Open <link> in a browser to …".
-pub fn web_page(hub: &lightspeed_logic::hub::Hub, path: &str, what: &str) -> impl IntoElement {
+/// A link to one of the web pages ("" for the stage strike app at the root).
+pub fn web_link(hub: &lightspeed_logic::hub::Hub, path: &str) -> Link {
     let port = hub.ctx.settings.get_f64("general.webserver_port", 5500.);
     let url = format!("http://{}:{port}/{path}", lightspeed_server::local_ip());
+    Link::new(SharedString::from(url.clone()))
+        .href(url.trim_end_matches('/').to_string())
+        .child(url.trim_end_matches('/').to_string())
+}
+
+/// A line pointing at one of the web pages, e.g. "Open <link> in a browser to …".
+pub fn web_page(hub: &lightspeed_logic::hub::Hub, path: &str, what: &str) -> impl IntoElement {
     h_flex()
         .gap_1()
         .text_sm()
         .child("Open")
-        .child(Link::new(SharedString::from(url.clone())).href(url.clone()).child(url))
+        .child(web_link(hub, path))
         .child(format!("in a browser {what}"))
 }
