@@ -1,9 +1,13 @@
 //! HyperDrive's GUI-free logic: stage striking, team battles, display controls, bracket focus.
 
 pub mod battle;
+pub mod bracket;
+pub mod bracket_export;
 pub mod comms;
 pub mod display;
+pub mod focus;
 pub mod hub;
+pub mod queue;
 pub mod scoreboard;
 pub mod strike;
 

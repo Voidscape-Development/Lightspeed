@@ -1,6 +1,8 @@
 //! The main window: the tournament and game bar, the scoreboards, and the ruleset.
 
+use crate::bracket::BracketView;
 use crate::panels::{BattleView, CommsView, DisplayView};
+use crate::queue::QueueView;
 use crate::ruleset::RulesetView;
 use crate::scoreboard::{Rev, ScoreboardView};
 use crate::ui::{self, Picker};
@@ -35,7 +37,9 @@ pub struct MainView {
     battle: Entity<BattleView>,
     comms: Entity<CommsView>,
     display: Entity<DisplayView>,
-    /// Scoreboards, Team Battle or Commentary on the left; Ruleset or Display on the right
+    queue: Entity<QueueView>,
+    bracket: Entity<BracketView>,
+    /// Scoreboards, Team Battle, Commentary, Stream Queue or Bracket on the left; Ruleset or Display on the right
     section: [usize; 2],
     tournament: String,
     status: String,
@@ -101,6 +105,8 @@ impl MainView {
         let battle = cx.new(|cx| BattleView::new(hub.clone(), rev.clone(), window, cx));
         let comms = cx.new(|cx| CommsView::new(hub.clone(), rev.clone(), cx));
         let display = cx.new(|cx| DisplayView::new(hub.clone(), &rev, cx));
+        let queue = cx.new(|cx| QueueView::new(hub.clone(), &rev, window, cx));
+        let bracket = cx.new(|cx| BracketView::new(hub.clone(), manager.clone(), &rev, window, cx));
         let address = format!("http://{}:{port}", lightspeed_server::local_ip());
         Self {
             hub,
@@ -115,6 +121,8 @@ impl MainView {
             battle,
             comms,
             display,
+            queue,
+            bracket,
             section: [0, 0],
             tournament: String::new(),
             status: String::new(),
@@ -124,6 +132,7 @@ impl MainView {
     }
 
     fn event(&mut self, e: Event, cx: &mut Context<Self>) {
+        self.hub.bracket_event(&e);
         match e {
             Event::TournamentData(data) => {
                 self.tournament = data.get("tournamentName").map(py_str).unwrap_or_default();
@@ -313,22 +322,26 @@ impl Render for MainView {
                         v_flex()
                             .id("left")
                             .flex_1()
+                            .min_w_0()
                             .h_full()
                             .overflow_y_scrollbar()
-                            .child(self.sections(0, &["Scoreboards", "Team Battle", "Commentary"], cx))
+                            .child(self.sections(0, &["Scoreboards", "Team Battle", "Commentary", "Stream Queue", "Bracket"], cx))
                             .map(|left| match self.section[0] {
                                 0 => left
                                     .child(self.tabs(cx))
                                     .children(sets.map(|s| div().p_2().child(self.set_list(&s, cx))))
                                     .child(self.boards[self.current].clone()),
                                 1 => left.child(self.battle.clone()),
-                                _ => left.child(self.comms.clone()),
+                                2 => left.child(self.comms.clone()),
+                                3 => left.child(self.queue.clone()),
+                                _ => left.child(self.bracket.clone()),
                             }),
                     )
                     .child(
                         div()
                             .id("right")
                             .w(px(380.))
+                            .flex_none()
                             .h_full()
                             .border_l_1()
                             .border_color(cx.theme().border)

@@ -1,10 +1,14 @@
 //! The app's scoreboards and stage strikes, and the web server's actions over them (WebServerActions).
 
+mod brackets;
+
 use crate::battle::TeamBattle;
 use crate::comms::Commentary;
 use crate::display::Display;
+use crate::queue::{self, AFTER_SET_ASK, AFTER_SET_LOAD_NEXT, Entry, QueueState, SOURCE_CUSTOM, StreamQueue};
 use crate::scoreboard::Scoreboard;
 use crate::strike::{Picks, Ruleset, StageStrike};
+pub use brackets::Brackets;
 use lightspeed_core::json::{ValueExt, py_str};
 use lightspeed_server::actions::Action;
 use lightspeed_server::{ActionError, Host, Reply};
@@ -20,6 +24,8 @@ pub struct Board {
     pub strike: StageStrike,
     /// The set loaded on it, None without one
     pub set_id: Option<Value>,
+    /// Sets seen finished on it, so each is reported once
+    pub finished: Vec<Value>,
 }
 
 pub struct Hub {
@@ -32,6 +38,8 @@ pub struct Hub {
     pub display: Mutex<Display>,
     pub battle: Mutex<TeamBattle>,
     pub comms: Mutex<Commentary>,
+    pub queue: Mutex<QueueState>,
+    pub brackets: Mutex<Brackets>,
     /// Tells the web clients what's shown, after a display change
     pub on_display: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
 }
@@ -56,17 +64,25 @@ fn not_available(what: &str, status: u16) -> Res {
 
 impl Hub {
     pub fn new(ctx: Arc<AppContext>, manager: Option<Arc<Manager>>) -> Arc<Self> {
-        Arc::new_cyclic(|me| Hub {
+        let hub = Arc::new_cyclic(|me| Hub {
             me: me.clone(),
             boards: Mutex::default(),
             ruleset: Mutex::default(),
             display: Mutex::new(Display::new(ctx.games.path("layout"), ctx.settings.clone())),
             battle: Mutex::new(TeamBattle::new(ctx.clone())),
             comms: Mutex::new(Commentary::new(ctx.clone(), manager.clone())),
+            queue: Mutex::new(QueueState {
+                model: StreamQueue::from_json(&ctx.settings.get("stream_queue").unwrap_or_default()),
+                ..Default::default()
+            }),
+            brackets: Mutex::new(Brackets::load(&ctx.settings)),
             on_display: OnceLock::new(),
             ctx,
             manager,
-        })
+        });
+        hub.export_rosters();
+        hub.export_brackets();
+        hub
     }
 
     /// Runs a display change, then exports what's shown and tells the clients.
@@ -94,6 +110,7 @@ impl Hub {
             sb: Scoreboard::new(n, self.ctx.clone(), self.manager.clone()),
             strike,
             set_id: None,
+            finished: vec![],
         });
         drop(boards);
         self.export_ruleset();
@@ -106,6 +123,15 @@ impl Hub {
             let n = boards.len();
             boards.pop();
             self.ctx.state.unset(&format!("score.{n}"));
+            drop(boards);
+            let mut q = self.queue.lock();
+            q.model
+                .streams
+                .iter_mut()
+                .filter(|s| s.scoreboard == Some(n as i64))
+                .for_each(|s| s.scoreboard = None);
+            drop(q);
+            self.queue_changed(true);
         }
     }
 
@@ -151,15 +177,191 @@ impl Hub {
         let id = set_id.clone();
         manager.get_match(n as u32, set_id, true, no_mains, move |data| {
             let (Some(hub), Some(data)) = (me.upgrade(), data) else { return };
-            let _ = hub.with(n, |b| {
-                if b.set_id.as_ref() != Some(&id) {
-                    b.strike.initialize();
-                }
-                b.set_id = Some(id.clone());
-                b.sb.change_set_data(&data.into());
-                hub.ctx.state.set(&b.sb.key("set_id"), id);
-            });
+            let _ = hub
+                .with(n, |b| {
+                    if b.set_id.as_ref() != Some(&id) {
+                        b.strike.initialize();
+                    }
+                    b.set_id = Some(id.clone());
+                    let finished = data.get("state").and_then(Value::as_i64) == Some(3) && !b.finished.contains(&id);
+                    if finished {
+                        b.finished.push(id.clone());
+                    }
+                    b.sb.change_set_data(&data.into());
+                    hub.ctx.state.set(&b.sb.key("set_id"), id.clone());
+                    finished
+                })
+                .map(|finished| finished.then(|| hub.set_over(n, &id)));
+            hub.export_queue();
         });
+    }
+
+    // ---------------------------------------------------- stream queue
+
+    /// Saves the queue (when edited by hand) and exports it.
+    pub fn queue_changed(&self, save: bool) {
+        if save {
+            self.ctx.settings.set("stream_queue", self.queue.lock().model.to_json());
+        }
+        self.export_queue();
+    }
+
+    pub fn export_queue(&self) {
+        let q = self.queue.lock();
+        let on_stream: Vec<(String, Value)> = q
+            .model
+            .streams
+            .iter()
+            .filter_map(|s| {
+                let id = self.ctx.state.get(&format!("score.{}.set_id", s.scoreboard?))?;
+                (!id.is_null()).then(|| (s.name.clone(), id))
+            })
+            .collect();
+        let mut data = q.model.export(&on_stream, &q.durations, queue::now());
+        data["currentStream"] = self.ctx.settings.get("twitch_username").unwrap_or_default();
+        // The last update failed: the queues are the last ones loaded
+        data["stale"] = q.last_error.is_some().into();
+        self.ctx.state.set("stream_queue", data);
+    }
+
+    /// Fetches start.gg's queues, the sets added by hand and, now and then, how long sets take.
+    /// A failed update keeps the queues as they were.
+    pub fn refresh_queue(&self) {
+        let Some(manager) = &self.manager else { return };
+        let (ids, durations_due) = {
+            let mut q = self.queue.lock();
+            q.updating = true;
+            (q.model.added_set_ids(), queue::now() - q.durations_updated >= 120.)
+        };
+        let (me, done) = (self.me.clone(), self.me.clone());
+        let work = move |job: &lightspeed_tournament::Job| {
+            let queues = job.provider.get_stream_queue()?;
+            let durations = durations_due.then(|| job.provider.get_set_durations(40).ok()).flatten();
+            let added: Map<String, Value> = ids
+                .into_iter()
+                .filter_map(|id| {
+                    job.provider
+                        .get_future_match(&id.clone().into())
+                        .ok()
+                        .filter(|d| !d.is_empty())
+                        .map(|d| (id, d.into()))
+                })
+                .collect();
+            Ok((Value::from(queues), durations, Value::from(added)))
+        };
+        let started = manager.run(Some("stream_queue".into()), None, work, move |_, result| {
+            let Some(hub) = me.upgrade() else { return };
+            let mut q = hub.queue.lock();
+            q.updating = false;
+            match result {
+                Some(Ok((queues, durations, added))) => {
+                    q.last_error = None;
+                    q.model.set_provider_queues(&queues);
+                    q.model.set_added_set_data(&added);
+                    if let Some(d) = durations {
+                        q.durations = queue::durations(&d);
+                        q.durations_updated = queue::now();
+                    }
+                }
+                Some(Err(e)) => {
+                    log::error!("Stream queue not updated: {}", e.message);
+                    q.last_error = Some(e.message);
+                }
+                None => {}
+            }
+            drop(q);
+            hub.export_queue();
+        });
+        if !started && let Some(hub) = done.upgrade() {
+            hub.queue.lock().updating = false;
+        }
+    }
+
+    /// Every second: refreshes the queue every `stream_queue_options.interval` seconds (15) while
+    /// auto refresh is on, and runs the bracket's auto update and focus tours.
+    pub fn start_timers(&self) {
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            let (mut last, mut bracket) = (0., queue::now());
+            while let Some(hub) = me.upgrade() {
+                hub.bracket_tick(&mut bracket);
+                let s = &hub.ctx.settings;
+                let interval = s.get("stream_queue_options.interval").and_then(|v| v.as_f64()).unwrap_or(15.);
+                let auto = s.get("stream_queue_options.auto_refresh") != Some(false.into());
+                if auto && queue::now() - last >= interval && hub.manager.as_ref().is_some_and(|m| m.provider().is_some()) {
+                    last = queue::now();
+                    hub.refresh_queue();
+                }
+                drop(hub);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+    }
+
+    /// Loads a queue entry on a scoreboard: a start.gg set, or only the names of one typed in.
+    pub fn load_entry(&self, entry: &Entry, n: i64) {
+        let id = &entry.set["id"];
+        if !id.is_null() && entry.source != SOURCE_CUSTOM {
+            self.load_set(n, id.clone(), false);
+            return;
+        }
+        let _ = self.with(n, |b| {
+            b.sb.clear_all(false);
+            b.sb.clear_score();
+            b.set_id = None;
+            for t in 0..2 {
+                let players = entry.set["team"][(t + 1).to_string()]["player"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                for (p, player) in players.values().enumerate() {
+                    b.sb.change_set_data(
+                        &json!({"team": t + 1, "player": p + 1, "data": {"gamerTag": player["name"].as_str().unwrap_or("")}}),
+                    );
+                }
+            }
+            if entry.set["match"].truthy() {
+                b.sb.change_set_data(&json!({"round_name": entry.set["match"]}));
+            }
+        });
+        self.export_queue();
+    }
+
+    /// Loads the stream's next set on its scoreboard; with `ask`, waits for the window to confirm.
+    pub fn load_next(&self, stream: &str, ask: bool) {
+        let mut q = self.queue.lock();
+        let Some(n) = q.model.stream(stream).and_then(|s| s.scoreboard) else {
+            return;
+        };
+        let current = self.ctx.state.get(&format!("score.{n}.set_id"));
+        let Some(entry) = q.model.next_entry(stream, current.as_ref().filter(|c| !c.is_null())) else {
+            return;
+        };
+        if ask {
+            q.ask = Some(stream.into());
+            drop(q);
+            // The window shows the question when the state changes
+            self.export_queue();
+            return;
+        }
+        q.ask = None;
+        drop(q);
+        self.load_entry(&entry, n);
+    }
+
+    /// The set on a scoreboard is over: it leaves the queues, and the stream moves on.
+    pub fn set_over(&self, n: i64, id: &Value) {
+        let (stream, after) = {
+            let mut q = self.queue.lock();
+            q.model.set_finished(id);
+            (q.model.stream_of_scoreboard(n).map(|s| s.name.clone()), q.model.after_set.clone())
+        };
+        self.queue_changed(true);
+        match (stream, after.as_str()) {
+            (Some(s), AFTER_SET_LOAD_NEXT) => self.load_next(&s, false),
+            (Some(s), AFTER_SET_ASK) => self.load_next(&s, true),
+            _ => {}
+        }
     }
 
     fn update_score(&self, b: &mut Board) {
@@ -697,8 +899,31 @@ impl Host for Hub {
                     None => body.into(),
                 })
             }
-            name if name.starts_with("bracket_focus") || name == "update_bracket_sets" => not_available("NO_BRACKET", 404),
-            "stream_queue_refresh" | "stream_queue_load_next" => not_available("NO_STREAM_QUEUE", 404),
+            "bracket_focus" => self.focus_action(action.name, Value::Null, a(0)),
+            "bracket_focus_set" => self.focus_action(action.name, a(0), a(1)),
+            "update_bracket_sets" => Ok(Value::from(self.refresh_bracket_sets()).into()),
+            "update_bracket" => self.update_bracket(),
+            "stream_queue_refresh" => {
+                self.refresh_queue();
+                ok
+            }
+            "stream_queue_load_next" => {
+                let q = self.queue.lock();
+                let stream = if a(0).truthy() {
+                    q.model.stream(&py_str(&a(0)))
+                } else {
+                    q.model.stream_of_scoreboard(if a(1).truthy() { int(&a(1)) } else { 1 })
+                };
+                let Some(stream) = stream.cloned() else {
+                    return Ok(Reply::status("NO_STREAM", 404));
+                };
+                drop(q);
+                if stream.scoreboard.is_none() {
+                    return Ok(Reply::status("NO_SCOREBOARD", 409));
+                }
+                self.load_next(&stream.name, false);
+                ok
+            }
             _ => ok,
         }
     }

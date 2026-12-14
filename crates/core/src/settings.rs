@@ -87,6 +87,11 @@ impl Settings {
         Some(dest)
     }
 
+    /// Where settings.json is: user_data.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     pub fn get(&self, key: &str) -> Option<Value> {
         deep_get(&self.settings.read(), key).cloned()
     }

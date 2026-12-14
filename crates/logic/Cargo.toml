@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 lightspeed-core.workspace = true
+indexmap = { workspace = true, features = ["serde"] }
 log.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true

@@ -1,7 +1,9 @@
 //! HyperDrive: the stream helper's window, its web server and its tournament data.
 
+mod bracket;
 mod main_view;
 mod panels;
+mod queue;
 mod ruleset;
 mod scoreboard;
 mod ui;
@@ -45,6 +47,7 @@ fn main() {
     });
     let hub = Hub::new(ctx.clone(), Some(manager.clone()));
     hub.add_scoreboard();
+    hub.start_timers();
     std::thread::spawn(move || {
         if let Err(e) = games.download_startgg_characters() {
             log::warn!("start.gg characters: {e}");
