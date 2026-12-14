@@ -7,10 +7,11 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightspeed_core::json::{ValueExt, py_str};
@@ -20,6 +21,7 @@ use lightspeed_logic::focus::Channel;
 use lightspeed_logic::hub::{Brackets, Hub};
 use lightspeed_tournament::Manager;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 const KINDS: [(&str, &str); 4] = [
@@ -36,7 +38,8 @@ const ROUND_NAME: f32 = 28.;
 
 /// Where a bracket's round names and sets go, before zooming.
 struct Plan<'a> {
-    rounds: Vec<(String, f32, f32)>,
+    /// (key, name, x, y)
+    rounds: Vec<(String, String, f32, f32)>,
     sets: Vec<(&'a Match, f32, f32)>,
     size: (f32, f32),
 }
@@ -59,7 +62,9 @@ fn plan(b: &Bracket) -> Plan<'_> {
         let mut bottom = top;
         for side in sides {
             for column in b.columns(side, false) {
-                plan.rounds.push((b.round_name(side, column[0].column), x, top));
+                let round = column[0].column;
+                plan.rounds
+                    .push((Bracket::round_key(side, round), b.round_name(side, round), x, top));
                 let mut next = top + ROUND_NAME;
                 for m in column {
                     let from: Vec<f32> = plan.sets[first..]
@@ -96,6 +101,10 @@ pub struct BracketView {
     /// Whether the phases' own controls are shown: building them, and loading them from start.gg
     editing: bool,
     zoom: f32,
+    /// Sets and rounds selected with Ctrl+click, for the Selected focus
+    picked: HashSet<String>,
+    /// The sets in focus on the channel shown
+    shown: HashSet<String>,
 }
 
 impl BracketView {
@@ -125,6 +134,8 @@ impl BracketView {
             slots: vec![],
             editing: false,
             zoom: 1.,
+            picked: HashSet::new(),
+            shown: HashSet::new(),
         }
     }
 
@@ -211,7 +222,11 @@ impl BracketView {
             let won = m.finished && m.winner_slot == Some(slot);
             let edit = |f: fn(&mut Bracket, &str, usize)| {
                 let (hub, phase, id) = (self.hub.clone(), phase.to_string(), m.id.clone());
-                move |_: &ClickEvent, _: &mut Window, _: &mut App| {
+                move |e: &ClickEvent, _: &mut Window, _: &mut App| {
+                    // Ctrl+click selects the set
+                    if e.modifiers().control {
+                        return;
+                    }
                     hub.brackets_do(|bs| {
                         if let Some(br) = bs.tournament.phase_mut(&phase).and_then(|p| p.bracket.as_mut()) {
                             f(br, &id, slot)
@@ -256,11 +271,12 @@ impl BracketView {
             .w(px(SET.0 * z))
             .h(px(SET.1 * z))
             .text_size(px(13. * z))
-            .bg(theme.popover)
+            .bg(if self.shown.contains(&m.id) { theme.accent } else { theme.popover })
             .border_1()
-            .border_color(theme.border)
+            .border_color(if self.picked.contains(&m.id) { theme.primary } else { theme.border })
             .rounded(theme.radius)
             .overflow_hidden()
+            .on_click(self.pick(m.id.clone(), cx))
             .child(
                 div()
                     .w(cell)
@@ -295,8 +311,17 @@ impl BracketView {
         let at = |x: f32, y: f32| div().absolute().left(px(x * z)).top(px(y * z));
         let rule = |x: f32, y: f32, w: f32, h: f32| at(x, y).w(px((w * z).max(1.))).h(px((h * z).max(1.))).bg(line);
         let mut canvas = div().relative().m_4().w(px(plan.size.0 * z)).h(px(plan.size.1 * z));
-        for (name, x, y) in &plan.rounds {
-            canvas = canvas.child(at(*x, *y).text_size(px(13. * z)).font_weight(FontWeight::BOLD).child(name.clone()));
+        for (key, name, x, y) in &plan.rounds {
+            let picked = self.picked.contains(key);
+            canvas = canvas.child(
+                at(*x, *y)
+                    .id(SharedString::from(key.clone()))
+                    .text_size(px(13. * z))
+                    .font_weight(FontWeight::BOLD)
+                    .when(picked, |d| d.text_color(cx.theme().link))
+                    .child(name.clone())
+                    .on_click(self.pick(key.clone(), cx)),
+            );
         }
         for &(m, x, y) in &plan.sets {
             for (slot, source) in m.sources.iter().enumerate() {
@@ -321,6 +346,21 @@ impl BracketView {
             );
         }
         canvas
+    }
+
+    /// Ctrl+click on a set or a round's name selects it, or unselects it.
+    fn pick(&self, key: String, cx: &mut Context<Self>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
+        let me = cx.entity();
+        move |e, _, cx| {
+            if e.modifiers().control {
+                me.update(cx, |v, cx| {
+                    if !v.picked.remove(&key) {
+                        v.picked.insert(key.clone());
+                    }
+                    cx.notify();
+                })
+            }
+        }
     }
 
     /// Zoom out and in, and fit the bracket in the window.
@@ -476,6 +516,19 @@ impl Render for BracketView {
         let local = phase.as_ref().is_some_and(|p| p.provider_phase_group_id.is_null());
         let players = roster_path(&Brackets::roster_key(phase.as_ref()));
         let fetching = b.fetching > 0;
+        let runs: Vec<(i64, String)> = b.focus.state(&b.focus.current, &hub.ctx.state)["players"]
+            .items()
+            .iter()
+            .filter_map(|p| Some((p["id"].as_i64()?, format!("{}. {}", py_str(&p["seed"]), py_str(&p["name"])))))
+            .collect();
+        self.shown = match focus["mode"].as_str() {
+            Some("all") | None => HashSet::new(),
+            _ => focus["sets"].items().iter().map(|id| py_str(id)).collect(),
+        };
+        if let Some(br) = phase.as_ref().and_then(|p| p.bracket.as_ref()) {
+            let rounds: HashSet<String> = plan(br).rounds.into_iter().map(|r| r.0).collect();
+            self.picked.retain(|k| br.matches.contains_key(k) || rounds.contains(k));
+        }
         let channels = self.channels(b, cx);
         let roster = local.then(|| self.roster(b, window, cx));
         drop(guard);
@@ -496,7 +549,7 @@ impl Render for BracketView {
         let side = py_str(&focus["side"]);
         let showing = match (mode.as_str(), py_str(&focus["label"])) {
             ("all" | "None" | "", _) => "Showing the whole bracket".to_string(),
-            (mode, label) if label.is_empty() || label == "None" => format!("Showing: {mode}"),
+            (_, label) if label.is_empty() || label == "None" => format!("Showing: {} sets", focus["sets"].items().len()),
             (_, label) => format!("Showing {label}"),
         };
         let kind_name = phase.as_ref().and_then(|p| p.bracket.as_ref()).map(|br| br.kind.clone());
@@ -509,7 +562,11 @@ impl Render for BracketView {
         };
         let swiss = phase.as_ref().and_then(|p| p.bracket.as_ref()).is_some_and(|br| br.kind == SWISS);
         let state = self.hub.ctx.state.clone();
-        let (state1, state2, h1, h2) = (state.clone(), state, self.hub.clone(), self.hub.clone());
+        let (state1, state2, state3, h1, h2) = (state.clone(), state.clone(), state, self.hub.clone(), self.hub.clone());
+        let (sets, rounds): (Vec<String>, Vec<String>) = self.picked.iter().cloned().partition(|k| !k.contains(':'));
+        let count = self.picked.len();
+        let in_focus = focus["sets"].items().len() + focus["rounds"].items().len() > 0;
+        let run_hub = self.hub.clone();
         v_flex()
             .id("bracket")
             .child(
@@ -653,29 +710,112 @@ impl Render for BracketView {
                     .child(
                         h_flex()
                             .gap_0p5()
-                            .child(self.focus_btn("f-all", "Whole", mode == "all", |c: &mut Channel| c.set(&json!({"mode": "all"}))))
-                            .child(self.focus_btn("f-winners", "Winners", side == "winners", |c: &mut Channel| {
-                                c.set(&json!({"mode": "side", "side": "winners"}))
-                            }))
-                            .child(self.focus_btn("f-losers", "Losers", side == "losers", |c: &mut Channel| {
-                                c.set(&json!({"mode": "side", "side": "losers"}))
-                            }))
                             .child(
-                                self.focus_btn("f-prev", "", false, move |c: &mut Channel| c.move_round(-1, &state1))
-                                    .icon(ui::icon("arrow_left"))
-                                    .tooltip("The round before"),
+                                self.focus_btn("f-all", "Whole", mode == "all", |c: &mut Channel| c.set(&json!({"mode": "all"})))
+                                    .tooltip("Show the whole bracket"),
                             )
-                            .child(self.focus_btn("f-next", "Round", mode == "round", move |c: &mut Channel| c.move_round(1, &state2)))
+                            .child(
+                                self.focus_btn(
+                                    "f-sets",
+                                    &if count > 0 {
+                                        format!("Selected ({count})")
+                                    } else {
+                                        "Selected".into()
+                                    },
+                                    mode == "sets",
+                                    move |c: &mut Channel| c.set(&json!({"mode": "sets", "sets": sets, "rounds": rounds})),
+                                )
+                                .disabled(count == 0)
+                                .tooltip("Zoom to the sets and rounds selected with Ctrl+click, and highlight them"),
+                            )
+                            .child(
+                                self.focus_btn("f-round", "Round", mode == "rounds", move |c: &mut Channel| {
+                                    // The round already in focus, else the first one
+                                    if c.mode() != "rounds" {
+                                        c.move_round(if in_focus { 0 } else { 1 }, &state3)
+                                    }
+                                })
+                                .tooltip("Zoom to a round; the arrows step through them"),
+                            )
+                            .child(
+                                self.focus_btn("f-side", "Side", mode == "side", |c: &mut Channel| {
+                                    if c.mode() != "side" {
+                                        c.set(&json!({"mode": "side", "side": "winners"}))
+                                    }
+                                })
+                                .tooltip("Zoom to the winners side (with the grand final) or the losers side, and dim the other"),
+                            )
+                            .child(
+                                Button::new("f-player")
+                                    .small()
+                                    .label("Player")
+                                    .when(mode == "player", |b| b.primary())
+                                    .tooltip("Zoom to every set of a player, and highlight them")
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let menu = menu.max_h(px(360.)).scrollable(true);
+                                        if runs.is_empty() {
+                                            return menu.item(PopupMenuItem::new("No players in this bracket yet").disabled(true));
+                                        }
+                                        runs.iter().fold(menu, |menu, (id, name)| {
+                                            let (hub, id) = (run_hub.clone(), *id);
+                                            menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, _| {
+                                                let c = hub.brackets.lock().focus.current.clone();
+                                                hub.focus_do(&c, |c| c.set(&json!({"mode": "player", "player": id})));
+                                            }))
+                                        })
+                                    }),
+                            )
                             .child(
                                 self.focus_btn("f-follow", "Follow", mode == "follow", move |c: &mut Channel| {
                                     c.set(&json!({"mode": "follow", "scoreboard": follow}))
                                 })
-                                .tooltip(format!("Follows the set on scoreboard {follow}")),
+                                .tooltip(format!("Keep zooming to the set on scoreboard {follow}")),
                             )
-                            .child(self.focus_btn("f-tour", "Tour", mode == "tour", move |c: &mut Channel| {
-                                c.set(&json!({"mode": "tour", "interval": tour}))
-                            })),
+                            .child(
+                                self.focus_btn("f-tour", "Tour", mode == "tour", move |c: &mut Channel| {
+                                    c.set(&json!({"mode": "tour", "interval": tour}))
+                                })
+                                .tooltip("Show the whole bracket, then each round in turn, over and over"),
+                            ),
                     )
+                    // What the mode in use can be set to
+                    .when(mode == "rounds", |r| {
+                        r.child(
+                            self.focus_btn("f-prev", "", false, move |c: &mut Channel| c.move_round(-1, &state1))
+                                .icon(ui::icon("arrow_left"))
+                                .tooltip("Previous round"),
+                        )
+                        .child(
+                            self.focus_btn("f-next", "", false, move |c: &mut Channel| c.move_round(1, &state2))
+                                .icon(ui::icon("arrow_right"))
+                                .tooltip("Next round"),
+                        )
+                    })
+                    .when(mode == "side", |r| {
+                        r.children([("Winners", "winners"), ("Losers", "losers")].map(|(label, key)| {
+                            self.focus_btn(key, label, side == key, move |c: &mut Channel| {
+                                c.set(&json!({"mode": "side", "side": key}))
+                            })
+                        }))
+                    })
+                    .when(count > 0, |r| {
+                        r.child(
+                            Button::new("f-unselect")
+                                .small()
+                                .label("Unselect")
+                                .tooltip("Unselect the sets and rounds selected with Ctrl+click")
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.picked.clear();
+                                    let c = v.hub.brackets.lock().focus.current.clone();
+                                    v.hub.focus_do(&c, |c| {
+                                        if c.mode() == "sets" {
+                                            c.set(&json!({"mode": "all"}))
+                                        }
+                                    });
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         div()
