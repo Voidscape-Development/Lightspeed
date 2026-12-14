@@ -11,6 +11,10 @@ log.workspace = true
 parking_lot.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde_json.workspace = true
+base64 = "0.22"
+hmac = "0.13"
+sha2 = "0.11"
+uuid = { version = "1", features = ["v4"] }
 lightspeed-db = { path = "../db" }
 lightspeed-games = { path = "../games" }
 lightspeed-server = { path = "../server" }

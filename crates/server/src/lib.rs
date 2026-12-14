@@ -5,10 +5,11 @@ pub mod actions;
 
 use actions::{Action, Source, parse_message, run_action, socket_source};
 use axum::Router;
+use axum::extract::ConnectInfo;
 use axum::extract::{Path as UrlPath, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{any, get};
 use lightspeed_core::StateManager;
 use lightspeed_core::json::{Object, py_str};
 use parking_lot::Mutex;
@@ -17,6 +18,7 @@ use socketioxide::SocketIo;
 use socketioxide::extract::{AckSender, SocketRef, TryData};
 use socketioxide::socket::Sid;
 use std::collections::{BTreeSet, HashMap};
+use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use tokio::runtime::Handle;
@@ -75,11 +77,34 @@ pub trait Host: Send + Sync + 'static {
     /// The number of an existing scoreboard: 404 if there's no such one, 503 while there are none.
     fn scoreboard_number(&self, value: &Value) -> Result<i64, ActionError>;
     fn run(&self, action: &Action, args: Vec<Value>) -> Result<Reply, ActionError>;
+    /// A request to one of the JSON APIs (`api` is "dashboard" or "reporting").
+    fn web_api(&self, _api: &str, _call: &ApiCall) -> Reply {
+        Reply::status(json!({"detail": "Not Found"}), 404)
+    }
+}
+
+/// A request to /<api>-api/...
+#[derive(Default)]
+pub struct ApiCall {
+    pub method: String,
+    /// The path's segments after the API's prefix
+    pub path: Vec<String>,
+    pub query: Object,
+    pub body: Value,
+    /// The client's address
+    pub address: String,
+    /// X-Dashboard-Token, or X-Station-Token for /reporting-api
+    pub token: Option<String>,
 }
 
 /// The pages of the stage strike app's build.
-const APP_PAGES: [&str; 6] = [
+const APP_PAGES: [&str; 11] = [
     "/",
+    "/dashboard",
+    "/dashboard/{*path}",
+    "/report",
+    "/report-admin",
+    "/report-approval",
     "/scoreboard",
     "/stage-strike-app",
     "/character-select",
@@ -288,6 +313,8 @@ impl WebServer {
                 get(|State(s): State<WebServer>| async move { axum::Json(list_layouts(&s.0.root)) }),
             )
             .route("/bracket-focus/{action}", get(bracket_focus))
+            .route("/dashboard-api/{*path}", any(|s, req| web_api(s, "dashboard", req)))
+            .route("/reporting-api/{*path}", any(|s, req| web_api(s, "reporting", req)))
             .route(
                 "/favicon.ico",
                 get(move |req: Request| serve_file(root.join("assets/icons/icon.ico"), "no-cache", req)),
@@ -331,7 +358,8 @@ impl WebServer {
             }
         });
         log::info!("Starting HyperDrive Web Server at {}:{}", local_ip(), listener.local_addr()?.port());
-        axum::serve(listener, self.router(extra)).with_graceful_shutdown(shutdown).await
+        let app = self.router(extra).into_make_service_with_connect_info::<SocketAddr>();
+        axum::serve(listener, app).with_graceful_shutdown(shutdown).await
     }
 }
 
@@ -393,6 +421,39 @@ async fn bracket_focus(State(s): State<WebServer>, UrlPath(action): UrlPath<Stri
         ..Default::default()
     };
     run_response(&s, actions::by_name("bracket_focus_set"), source).await
+}
+
+/// The dashboard's and reporting pages' JSON APIs, run by the host in a worker thread.
+async fn web_api(State(s): State<WebServer>, api: &'static str, req: Request) -> Response {
+    let prefix = format!("/{api}-api/");
+    let path = req.uri().path().strip_prefix(&prefix).unwrap_or("").to_string();
+    let header = if api == "dashboard" {
+        "x-dashboard-token"
+    } else {
+        "x-station-token"
+    };
+    let mut call = ApiCall {
+        method: req.method().to_string(),
+        path: path
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .map(|p| percent_encoding::percent_decode_str(p).decode_utf8_lossy().into_owned())
+            .collect(),
+        query: query(&req),
+        address: req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map_or(String::new(), |c| c.0.ip().to_string()),
+        token: req.headers().get(header).and_then(|v| v.to_str().ok()).map(Into::into),
+        ..Default::default()
+    };
+    let bytes = axum::body::to_bytes(req.into_body(), usize::MAX).await.unwrap_or_default();
+    call.body = parse_message(&Value::String(String::from_utf8_lossy(&bytes).into_owned())).into();
+    let host = s.0.host.clone();
+    match tokio::task::spawn_blocking(move || host.web_api(api, &call)).await {
+        Ok(reply) => respond(Ok(reply)),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 async fn run_response(s: &WebServer, action: &'static Action, source: Source) -> Response {

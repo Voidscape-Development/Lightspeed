@@ -4031,6 +4031,8 @@ dependencies = [
 name = "lightspeed-logic"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "hmac",
  "indexmap",
  "lightspeed-core",
  "lightspeed-db",
@@ -4042,7 +4044,9 @@ dependencies = [
  "parking_lot",
  "reqwest",
  "serde_json",
+ "sha2",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]

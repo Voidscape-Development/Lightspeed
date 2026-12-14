@@ -249,24 +249,27 @@ impl MainView {
             .child(
                 TabBar::new("boards")
                     .selected_index(self.current)
-                    .children((1..=self.boards.len()).map(|i| Tab::new().label(format!("Scoreboard {i}"))))
+                    .children(
+                        self.hub
+                            .boards
+                            .lock()
+                            .iter()
+                            .enumerate()
+                            .map(|(i, b)| Tab::new().label(b.label(i + 1))),
+                    )
                     .on_click(move |i, _, cx| me.update(cx, |v, cx| v.select_board(*i, cx))),
             )
-            .child(Button::new("add-board").small().ghost().label("+").on_click(move |_, window, cx| {
+            .child(Button::new("add-board").small().ghost().label("+").on_click(move |_, _, cx| {
                 add.update(cx, |v, cx| {
-                    let n = v.hub.add_scoreboard() as i64;
-                    let (hub, rev) = (v.hub.clone(), v.rev.clone());
-                    v.boards.push(cx.new(|cx| ScoreboardView::new(hub, n, rev, window, cx)));
-                    v.select_board(v.boards.len() - 1, cx);
+                    let n = v.hub.add_scoreboard();
+                    v.select_board(n - 1, cx);
                 })
             }))
             .child(Button::new("remove-board").small().ghost().label("−").on_click(move |_, _, cx| {
                 remove.update(cx, |v, cx| {
-                    if v.boards.len() > 1 {
-                        v.hub.remove_scoreboard();
-                        v.boards.pop();
-                        v.select_board(v.current.min(v.boards.len() - 1), cx);
-                    }
+                    v.hub.remove_scoreboard();
+                    let last = v.hub.boards.lock().len() - 1;
+                    v.select_board(v.current.min(last), cx);
                 })
             }))
             .child(div().flex_1())
@@ -328,6 +331,14 @@ impl Render for MainView {
             .find(|g| g.1 == game)
             .map_or(SharedString::default(), |g| g.0.clone());
         ui::sync_pick(&self.game, &label, window, cx);
+        // Scoreboards added or removed from the dashboard
+        let count = self.hub.boards.lock().len();
+        self.boards.truncate(count);
+        while self.boards.len() < count {
+            let (hub, rev, n) = (self.hub.clone(), self.rev.clone(), self.boards.len() as i64 + 1);
+            self.boards.push(cx.new(|cx| ScoreboardView::new(hub, n, rev, window, cx)));
+        }
+        self.current = self.current.min(count.saturating_sub(1));
         let sets = self.sets.clone();
         v_flex()
             .size_full()

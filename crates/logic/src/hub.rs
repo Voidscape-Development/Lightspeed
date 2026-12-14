@@ -1,6 +1,7 @@
 //! The app's scoreboards and stage strikes, and the web server's actions over them (WebServerActions).
 
 mod brackets;
+mod dashboard;
 mod report;
 mod stats;
 
@@ -12,6 +13,7 @@ use crate::report::{Event, Reporter};
 use crate::scoreboard::Scoreboard;
 use crate::strike::{Picks, Ruleset, StageStrike};
 pub use brackets::Brackets;
+pub use dashboard::HubEnv;
 use lightspeed_core::json::{ValueExt, py_str};
 use lightspeed_server::actions::Action;
 use lightspeed_server::{ActionError, Host, Reply};
@@ -32,6 +34,18 @@ pub struct Board {
     pub finished: Vec<Value>,
     /// The players and seeds the stats were fetched for
     pub stats_seen: stats::Seen,
+    /// The tab's name, "" for "Scoreboard <n>"
+    pub name: String,
+}
+
+impl Board {
+    pub fn label(&self, n: usize) -> String {
+        if self.name.is_empty() {
+            format!("Scoreboard {n}")
+        } else {
+            self.name.clone()
+        }
+    }
 }
 
 pub struct Hub {
@@ -48,6 +62,9 @@ pub struct Hub {
     pub brackets: Mutex<Brackets>,
     /// Sends the scoreboards' games to start.gg
     pub reporter: Arc<Reporter>,
+    /// The web reporting pages' sets, results and log
+    pub reporting: crate::reporting::Reporting,
+    pins: dashboard::Pins,
     /// Tells the web clients what's shown, after a display change
     pub on_display: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
     /// Opens the window's set list for a scoreboard (open_sets)
@@ -84,6 +101,20 @@ impl Hub {
         manager: Option<Arc<Manager>>,
         (reporter, events): (Arc<Reporter>, Receiver<Event>),
     ) -> Arc<Self> {
+        use crate::reporting::{Reporting, StartGGFetcher, Store};
+        let path = ctx
+            .settings
+            .path()
+            .parent()
+            .map(|p| p.join("web_reporting.json"))
+            .unwrap_or_default();
+        let clock: crate::reporting::Clock = Arc::new(queue::now);
+        let env = Box::new(HubEnv {
+            ctx: ctx.clone(),
+            manager: manager.clone(),
+        });
+        let fetcher = Box::new(StartGGFetcher(Client::default()));
+        let reporting = Reporting::new(Store::new(path, clock.clone()), env, fetcher, Box::new(crate::report::send), clock);
         let hub = Arc::new_cyclic(|me| Hub {
             me: me.clone(),
             boards: Mutex::default(),
@@ -99,6 +130,8 @@ impl Hub {
             on_display: OnceLock::new(),
             on_open_sets: OnceLock::new(),
             reporter,
+            reporting,
+            pins: Default::default(),
             ctx,
             manager,
         });
@@ -137,6 +170,7 @@ impl Hub {
             set_id: None,
             finished: vec![],
             stats_seen: Default::default(),
+            name: String::new(),
         });
         drop(boards);
         self.export_ruleset();
@@ -563,6 +597,14 @@ impl Host for Hub {
         };
         n.filter(|n| (1..=count).contains(n))
             .ok_or_else(|| ActionError::new(format!("Scoreboard {} not found", py_str(value)), 404))
+    }
+
+    fn web_api(&self, api: &str, call: &lightspeed_server::ApiCall) -> Reply {
+        if api == "dashboard" {
+            self.dashboard_api(call)
+        } else {
+            self.reporting_api(call)
+        }
     }
 
     fn run(&self, action: &Action, args: Vec<Value>) -> Res {
