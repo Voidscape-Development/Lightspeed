@@ -1,6 +1,7 @@
 //! The app's scoreboards and stage strikes, and the web server's actions over them (WebServerActions).
 
 mod brackets;
+mod stats;
 
 use crate::battle::TeamBattle;
 use crate::comms::Commentary;
@@ -26,6 +27,8 @@ pub struct Board {
     pub set_id: Option<Value>,
     /// Sets seen finished on it, so each is reported once
     pub finished: Vec<Value>,
+    /// The players and seeds the stats were fetched for
+    pub stats_seen: stats::Seen,
 }
 
 pub struct Hub {
@@ -42,6 +45,8 @@ pub struct Hub {
     pub brackets: Mutex<Brackets>,
     /// Tells the web clients what's shown, after a display change
     pub on_display: OnceLock<Box<dyn Fn(Value) + Send + Sync>>,
+    /// Opens the window's set list for a scoreboard (open_sets)
+    pub on_open_sets: OnceLock<Box<dyn Fn(i64) + Send + Sync>>,
 }
 
 type Res = Result<Reply, ActionError>;
@@ -77,6 +82,7 @@ impl Hub {
             }),
             brackets: Mutex::new(Brackets::load(&ctx.settings)),
             on_display: OnceLock::new(),
+            on_open_sets: OnceLock::new(),
             ctx,
             manager,
         });
@@ -111,6 +117,7 @@ impl Hub {
             strike,
             set_id: None,
             finished: vec![],
+            stats_seen: Default::default(),
         });
         drop(boards);
         self.export_ruleset();
@@ -285,6 +292,8 @@ impl Hub {
             let (mut last, mut bracket) = (0., queue::now());
             while let Some(hub) = me.upgrade() {
                 hub.bracket_tick(&mut bracket);
+                hub.stats_tick();
+                crate::media::refresh(&hub.ctx, false);
                 let s = &hub.ctx.settings;
                 let interval = s.get("stream_queue_options.interval").and_then(|v| v.as_f64()).unwrap_or(15.);
                 let auto = s.get("stream_queue_options.auto_refresh") != Some(false.into());
@@ -903,6 +912,24 @@ impl Host for Hub {
             "bracket_focus_set" => self.focus_action(action.name, a(0), a(1)),
             "update_bracket_sets" => Ok(Value::from(self.refresh_bracket_sets()).into()),
             "update_bracket" => self.update_bracket(),
+            "stats_recent_sets" => ok.inspect(|_| self.stats_recent_sets(n)),
+            "stats_upset_factor" => ok.inspect(|_| self.stats_upset_factor(n)),
+            "stats_refresh" => ok.inspect(|_| self.stats_refresh(n)),
+            "stats_last_sets" | "stats_history_sets" => {
+                let history = action.name == "stats_history_sets";
+                match py_str(&a(1)).as_str() {
+                    "both" => ["1", "2"].iter().for_each(|p| self.stats_player(n, p, history)),
+                    p @ ("1" | "2") => self.stats_player(n, p, history),
+                    _ => log::error!("[{}] Unable to find player defined. Allowed values are: 1, 2, or both", action.name),
+                }
+                ok
+            }
+            "open_sets" => ok.inspect(|_| {
+                if let Some(open) = self.on_open_sets.get() {
+                    open(n)
+                }
+            }),
+            "commentary_preview" => Ok(self.commentary_preview(&a(0)["teams"]).into()),
             "stream_queue_refresh" => {
                 self.refresh_queue();
                 ok

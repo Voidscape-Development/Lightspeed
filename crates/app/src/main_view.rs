@@ -78,6 +78,27 @@ impl MainView {
         })
         .detach();
         cx.observe(&rev, |_, _, cx| cx.notify()).detach();
+        // open_sets from the web: the set list of that scoreboard
+        let (open, mut opened) = tokio::sync::mpsc::unbounded_channel::<i64>();
+        let _ = hub.on_open_sets.set(Box::new(move |n| {
+            let _ = open.send(n);
+        }));
+        cx.spawn(async move |this, cx| {
+            while let Some(n) = opened.recv().await {
+                let shown = this.update(cx, |v, cx| {
+                    if (1..=v.boards.len() as i64).contains(&n) {
+                        v.section[0] = 0;
+                        v.select_board(n as usize - 1, cx);
+                        v.sets = Some(vec![]);
+                        v.manager.load_sets(false);
+                    }
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("start.gg event URL"));
         let saved = hub.ctx.settings.get_str("TOURNAMENT_URL").unwrap_or_default();

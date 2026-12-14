@@ -392,6 +392,7 @@ impl Scoreboard {
                 }
             }
         }
+        crate::stats::mirror_recent_sets(&self.ctx.state, self.number);
         self.swapped = !self.swapped;
         self.set("teamsSwapped", self.swapped);
     }
@@ -593,6 +594,7 @@ pub fn export_player_at(ctx: &AppContext, path: &str, pl: &Player, losers: bool)
         set("city", pl.city.clone());
     }
     export_characters_at(ctx, path, &pl.picks, false);
+    crate::media::export_player_media(ctx, &pl.name, &pl.team, path);
 }
 
 pub fn export_characters_at(ctx: &AppContext, path: &str, picks: &[Pick], mains: bool) {

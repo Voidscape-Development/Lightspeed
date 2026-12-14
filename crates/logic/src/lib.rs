@@ -7,8 +7,10 @@ pub mod comms;
 pub mod display;
 pub mod focus;
 pub mod hub;
+pub mod media;
 pub mod queue;
 pub mod scoreboard;
+pub mod stats;
 pub mod strike;
 
 use serde_json::{Map, Value};
