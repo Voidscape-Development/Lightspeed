@@ -29,6 +29,60 @@ const KINDS: [(&str, &str); 4] = [
     ("Swiss", SWISS),
 ];
 
+/// A set's width and height, and the space between columns and between sets
+const SET: (f32, f32) = (226., 50.);
+const GAP: (f32, f32) = (52., 12.);
+const ROUND_NAME: f32 = 28.;
+
+/// Where a bracket's round names and sets go, before zooming.
+struct Plan<'a> {
+    rounds: Vec<(String, f32, f32)>,
+    sets: Vec<(&'a Match, f32, f32)>,
+    size: (f32, f32),
+}
+
+/// Whether a slot's source is the winner of `m` (or, for a grand final reset, one of its slots).
+fn feeds(source: &Value, m: &Match) -> bool {
+    (source["type"] == "winner" || source["type"] == "slot") && source["match"] == m.id.as_str()
+}
+
+/// Each side's rounds are columns; a set sits level with the sets its players come from. The grand
+/// final follows the winners side, on its row.
+fn plan(b: &Bracket) -> Plan<'_> {
+    let mut plan = Plan {
+        rounds: vec![],
+        sets: vec![],
+        size: (0., 0.),
+    };
+    for sides in [&SIDES[..2], &SIDES[2..3], &SIDES[3..4], &SIDES[4..]] {
+        let (top, first, mut x) = (plan.size.1, plan.sets.len(), 0.);
+        let mut bottom = top;
+        for side in sides {
+            for column in b.columns(side, false) {
+                plan.rounds.push((b.round_name(side, column[0].column), x, top));
+                let mut next = top + ROUND_NAME;
+                for m in column {
+                    let from: Vec<f32> = plan.sets[first..]
+                        .iter()
+                        .filter(|s| m.sources.iter().any(|source| feeds(source, s.0)))
+                        .map(|s| s.2)
+                        .collect();
+                    let level = from.iter().sum::<f32>() / from.len().max(1) as f32;
+                    let y = if from.is_empty() { next } else { level.max(next) };
+                    next = y + SET.1 + GAP.1;
+                    plan.sets.push((m, x, y));
+                    bottom = bottom.max(next);
+                }
+                x += SET.0 + GAP.0;
+            }
+        }
+        if x > 0. {
+            plan.size = (plan.size.0.max(x - GAP.0), bottom + 24.);
+        }
+    }
+    plan
+}
+
 pub struct BracketView {
     hub: Arc<Hub>,
     manager: Arc<Manager>,
@@ -41,6 +95,7 @@ pub struct BracketView {
     slots: Vec<Entity<InputState>>,
     /// Whether the phases' own controls are shown: building them, and loading them from start.gg
     editing: bool,
+    zoom: f32,
 }
 
 impl BracketView {
@@ -69,6 +124,7 @@ impl BracketView {
             channel,
             slots: vec![],
             editing: false,
+            zoom: 1.,
         }
     }
 
@@ -136,10 +192,12 @@ impl BracketView {
             })
     }
 
-    fn match_card(&self, b: &Bracket, m: &Match, players: &str, phase: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// A set's box, `z` times its usual size.
+    fn match_card(&self, b: &Bracket, m: &Match, players: &str, phase: &str, z: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let state = &self.hub.ctx.state;
         let theme = cx.theme().clone();
         let (muted, raised) = (theme.muted_foreground, theme.muted);
+        let (small, cell) = (px(11. * z), px(26. * z));
         let row = |slot: usize| {
             let p = m.players[slot];
             let name = if p > 0 {
@@ -151,26 +209,26 @@ impl BracketView {
             };
             let name = if name.is_empty() { format!("Player {p}") } else { name };
             let won = m.finished && m.winner_slot == Some(slot);
-            let edit = |f: fn(&mut Bracket, &str, usize, i64), arg: i64| {
+            let edit = |f: fn(&mut Bracket, &str, usize)| {
                 let (hub, phase, id) = (self.hub.clone(), phase.to_string(), m.id.clone());
                 move |_: &ClickEvent, _: &mut Window, _: &mut App| {
                     hub.brackets_do(|bs| {
                         if let Some(br) = bs.tournament.phase_mut(&phase).and_then(|p| p.bracket.as_mut()) {
-                            f(br, &id, slot, arg)
+                            f(br, &id, slot)
                         }
                     })
                 }
             };
-            let key = format!("{}-{slot}", m.id);
+            let key = |what: &str| SharedString::from(format!("{}-{slot}-{what}", m.id));
             let seed = if p > 0 { b.seed_of(p).to_string() } else { String::new() };
+            let button = |what: &str| div().id(key(what)).h_full().flex().items_center().justify_center();
             h_flex()
-                .h_6()
-                .gap_1()
-                .child(Label::new(seed).text_xs().text_color(muted).w_5())
+                .flex_1()
+                .gap(px(4. * z))
+                .child(div().w(px(18. * z)).text_size(small).text_color(muted).child(seed))
                 .child(
                     div()
                         .flex_1()
-                        .text_sm()
                         .truncate()
                         .when(won, |l| l.font_weight(FontWeight::BOLD))
                         .when(p <= 0, |l| l.italic().text_color(muted))
@@ -178,43 +236,43 @@ impl BracketView {
                 )
                 .when(p > 0, |r| {
                     r.child(
-                        Button::new(SharedString::from(format!("{key}-win")))
-                            .xsmall()
-                            .ghost()
-                            .label("W")
-                            .tooltip("Wins the set")
-                            .on_click(edit(|b, id, s, _| b.set_winner(id, Some(s)), 0)),
+                        button("win")
+                            .w(px(20. * z))
+                            .text_size(small)
+                            .text_color(muted)
+                            .hover(|s| s.text_color(theme.foreground))
+                            .child("W")
+                            .on_click(edit(|b, id, s| b.set_winner(id, Some(s)))),
                     )
                 })
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{key}-up")))
-                        .w_7()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(raised)
-                        .text_sm()
-                        .when(p > 0, |d| {
-                            d.child(m.score[slot].to_string())
-                                .on_click(edit(|b, id, s, _| b.set_score(id, s, b.m(id).score[s] + 1), 0))
-                        }),
-                )
+                .child(button("up").w(cell).bg(raised).when(p > 0, |d| {
+                    d.child(m.score[slot].to_string())
+                        .on_click(edit(|b, id, s| b.set_score(id, s, b.m(id).score[s] + 1)))
+                }))
         };
         let (hub, phase, id) = (self.hub.clone(), phase.to_string(), m.id.clone());
         h_flex()
             .id(SharedString::from(format!("{}-set", m.id)))
-            .w(px(226.))
+            .w(px(SET.0 * z))
+            .h(px(SET.1 * z))
+            .text_size(px(13. * z))
             .bg(theme.popover)
             .border_1()
             .border_color(theme.border)
             .rounded(theme.radius)
             .overflow_hidden()
-            .child(Label::new(m.identifier.clone()).text_xs().text_color(muted).w_6().text_center())
+            .child(
+                div()
+                    .w(cell)
+                    .text_size(small)
+                    .text_color(muted)
+                    .text_center()
+                    .child(m.identifier.clone()),
+            )
             .child(
                 v_flex()
                     .flex_1()
+                    .h_full()
                     .min_w_0()
                     .child(row(0).border_b_1().border_color(raised))
                     .child(row(1)),
@@ -229,33 +287,84 @@ impl BracketView {
             })
     }
 
-    /// A side's rounds as columns, its sets spread out as a bracket's are.
-    fn side(&self, b: &Bracket, side: &str, players: &str, phase: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let columns = b.columns(side, false).into_iter().map(|col| {
-            let column = col[0].column;
-            let sets = col
-                .into_iter()
-                .map(|m| self.match_card(b, m, players, phase, cx).into_any_element());
-            v_flex()
-                .gap_2()
-                .child(Label::new(b.round_name(side, column)).text_sm().font_weight(FontWeight::BOLD))
-                .child(v_flex().flex_1().gap_2().justify_around().children(sets.collect::<Vec<_>>()))
-                .into_any_element()
-        });
-        columns.collect()
+    /// The bracket drawn `zoom` times its size: round names, sets, and the lines from each set to
+    /// the one its winner plays in.
+    fn bracket(&self, b: &Bracket, players: &str, phase: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (z, line) = (self.zoom, cx.theme().border);
+        let plan = plan(b);
+        let at = |x: f32, y: f32| div().absolute().left(px(x * z)).top(px(y * z));
+        let rule = |x: f32, y: f32, w: f32, h: f32| at(x, y).w(px((w * z).max(1.))).h(px((h * z).max(1.))).bg(line);
+        let mut canvas = div().relative().m_4().w(px(plan.size.0 * z)).h(px(plan.size.1 * z));
+        for (name, x, y) in &plan.rounds {
+            canvas = canvas.child(at(*x, *y).text_size(px(13. * z)).font_weight(FontWeight::BOLD).child(name.clone()));
+        }
+        for &(m, x, y) in &plan.sets {
+            for (slot, source) in m.sources.iter().enumerate() {
+                // From the middle of the set it comes from to this slot, turning halfway
+                // (not from the losers side up to the grand final: that line would cross the bracket)
+                let same_row = |f: &Match| (f.side == SIDES[3]) == (m.side == SIDES[3]);
+                let Some(&(_, fx, fy)) = plan.sets.iter().find(|s| feeds(source, s.0) && same_row(s.0)) else {
+                    continue;
+                };
+                let (y1, y2) = (fy + SET.1 / 2., y + SET.1 * (0.25 + 0.5 * slot as f32));
+                let turn = x - GAP.0 / 2.;
+                canvas = canvas
+                    .child(rule(fx + SET.0, y1, turn - fx - SET.0, 0.))
+                    .child(rule(turn, y1.min(y2), 0., (y1 - y2).abs()))
+                    .child(rule(turn, y2, x - turn, 0.));
+            }
+            canvas = canvas.child(
+                self.match_card(b, m, players, phase, z, cx)
+                    .absolute()
+                    .left(px(x * z))
+                    .top(px(y * z)),
+            );
+        }
+        canvas
     }
 
-    fn bracket(&self, b: &Bracket, players: &str, phase: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let has = |side: &&str| b.matches.values().any(|m| m.side == **side);
-        // The grand final follows the winners side, on its row
-        let rows = [&SIDES[..2], &SIDES[2..3], &SIDES[3..4], &SIDES[4..]];
-        v_flex()
-            .gap_8()
-            .p_4()
-            .children(rows.into_iter().filter(|sides| sides.iter().any(has)).map(|sides| {
-                let columns: Vec<_> = sides.iter().flat_map(|side| self.side(b, side, players, phase, cx)).collect();
-                h_flex().gap_12().items_stretch().children(columns)
+    /// Zoom out and in, and fit the bracket in the window.
+    fn zoom_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let step = |id: &'static str, label: &'static str, by: f32| {
+            Button::new(id).small().label(label).on_click(cx.listener(move |v, _, _, cx| {
+                v.zoom = (v.zoom * by).clamp(0.3, 2.);
+                cx.notify();
             }))
+        };
+        h_flex()
+            .absolute()
+            .bottom_3()
+            .right_3()
+            .gap_1()
+            .p_1()
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius + px(2.))
+            .child(step("zoom-out", "−", 1. / 1.1))
+            .child(Label::new(format!("{:.0}%", self.zoom * 100.)).text_sm().w_12().text_center())
+            .child(step("zoom-in", "+", 1.1))
+            .child(
+                Button::new("zoom-fit")
+                    .small()
+                    .label("Fit")
+                    .on_click(cx.listener(|v, _, window, cx| {
+                        let size = v
+                            .hub
+                            .brackets
+                            .lock()
+                            .current_phase()
+                            .and_then(|p| p.bracket.as_ref())
+                            .map(|b| plan(b).size);
+                        let view = window.viewport_size();
+                        if let Some((w, h)) = size.filter(|s| s.0 > 0. && s.1 > 0.) {
+                            // What's left of the window under the bars above the bracket
+                            let fit = ((f32::from(view.width) - 40.) / w).min((f32::from(view.height) - 190.) / h);
+                            v.zoom = fit.clamp(0.3, 1.);
+                            cx.notify();
+                        }
+                    })),
+            )
     }
 
     fn standings(&self, b: &Bracket, players: &str) -> impl IntoElement + use<> {
@@ -584,9 +693,24 @@ impl Render for BracketView {
                 c.when(br.is_pool(), |c| c.child(div().p_4().child(self.standings(&br, &players))))
                     .child(
                         div()
-                            .id("bracket-scroll")
-                            .overflow_x_scrollbar()
-                            .child(self.bracket(&br, &players, &id, cx)),
+                            .relative()
+                            .min_h(px(320.))
+                            .child(
+                                div()
+                                    .id("bracket-scroll")
+                                    .overflow_x_scrollbar()
+                                    // Ctrl and the wheel zoom
+                                    .on_scroll(cx.listener(|v, e: &ScrollEvent, _, cx| {
+                                        if e.modifiers.control {
+                                            let up = e.delta.pixel_delta(px(20.)).y > px(0.);
+                                            v.zoom = (v.zoom * if up { 1.1 } else { 1. / 1.1 }).clamp(0.3, 2.);
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(self.bracket(&br, &players, &id, cx)),
+                            )
+                            .child(self.zoom_control(cx)),
                     )
             })
     }
