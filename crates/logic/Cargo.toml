@@ -1,0 +1,19 @@
+[package]
+name = "lightspeed-logic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lightspeed-core.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+lightspeed-db = { path = "../db" }
+lightspeed-games = { path = "../games" }
+lightspeed-server = { path = "../server" }
+lightspeed-startgg = { path = "../startgg" }
+lightspeed-tournament = { path = "../tournament" }
+
+[dev-dependencies]
+tempfile.workspace = true

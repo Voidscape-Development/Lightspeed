@@ -1,0 +1,23 @@
+[package]
+name = "hyperdrive"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "HyperDrive"
+path = "src/main.rs"
+
+[dependencies]
+lightspeed-core.workspace = true
+lightspeed-db = { path = "../db" }
+lightspeed-games = { path = "../games" }
+lightspeed-logic = { path = "../logic" }
+lightspeed-server = { path = "../server" }
+lightspeed-startgg = { path = "../startgg" }
+lightspeed-tournament = { path = "../tournament" }
+gpui-kit = "1"
+log.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync"] }
+

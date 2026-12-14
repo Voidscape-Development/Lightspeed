@@ -485,11 +485,8 @@ async fn serve_file(path: PathBuf, cache: &'static str, req: Request) -> Respons
         Some("svg") => Some("image/svg+xml".into()),
         _ => gz.map(stem_mime),
     };
-    let mut response = ServeFile::new(&path)
-        .oneshot(req)
-        .await
-        .map(IntoResponse::into_response)
-        .unwrap_or_else(|e| e.into_response());
+    let Ok(response) = ServeFile::new(&path).oneshot(req).await;
+    let mut response = response.into_response();
     let headers = response.headers_mut();
     if let Some(mime) = mime.and_then(|m: String| HeaderValue::from_str(&m).ok()) {
         headers.insert(header::CONTENT_TYPE, mime);

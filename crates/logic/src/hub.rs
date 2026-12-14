@@ -1,0 +1,618 @@
+//! The app's scoreboards and stage strikes, and the web server's actions over them (WebServerActions).
+
+use crate::scoreboard::Scoreboard;
+use crate::strike::{Picks, Ruleset, StageStrike};
+use lightspeed_core::json::{ValueExt, py_str};
+use lightspeed_server::actions::Action;
+use lightspeed_server::{ActionError, Host, Reply};
+use lightspeed_startgg::client::Client;
+use lightspeed_startgg::lookup::{self, LookupError, Parsed};
+use lightspeed_tournament::{AppContext, Manager};
+use parking_lot::Mutex;
+use serde_json::{Map, Value, json};
+use std::sync::{Arc, Weak};
+
+pub struct Board {
+    pub sb: Scoreboard,
+    pub strike: StageStrike,
+    /// The set loaded on it, None without one
+    pub set_id: Option<Value>,
+}
+
+pub struct Hub {
+    me: Weak<Hub>,
+    pub ctx: Arc<AppContext>,
+    pub manager: Option<Arc<Manager>>,
+    pub boards: Mutex<Vec<Board>>,
+    /// The ruleset every scoreboard strikes with
+    pub ruleset: Mutex<Ruleset>,
+}
+
+type Res = Result<Reply, ActionError>;
+
+fn team_number(v: &Value) -> Option<u8> {
+    match py_str(v).trim() {
+        "1" => Some(1),
+        "2" => Some(2),
+        _ => None,
+    }
+}
+
+fn int(v: &Value) -> i64 {
+    crate::int(Some(v))
+}
+
+fn not_available(what: &str, status: u16) -> Res {
+    Ok(Reply::status(what, status))
+}
+
+impl Hub {
+    pub fn new(ctx: Arc<AppContext>, manager: Option<Arc<Manager>>) -> Arc<Self> {
+        Arc::new_cyclic(|me| Hub {
+            me: me.clone(),
+            ctx,
+            manager,
+            boards: Mutex::default(),
+            ruleset: Mutex::default(),
+        })
+    }
+
+    /// The game's stages, as the ruleset refers to them.
+    pub fn stages(&self) -> Vec<Value> {
+        self.ctx.games.stage_items().into_iter().map(|s| s.data).collect()
+    }
+
+    pub fn add_scoreboard(&self) -> usize {
+        let mut boards = self.boards.lock();
+        let n = boards.len() as i64 + 1;
+        let mut strike = StageStrike::new(n, self.ctx.state.clone());
+        strike.set_ruleset(self.ruleset.lock().clone());
+        boards.push(Board {
+            sb: Scoreboard::new(n, self.ctx.clone(), self.manager.clone()),
+            strike,
+            set_id: None,
+        });
+        drop(boards);
+        self.export_ruleset();
+        n as usize
+    }
+
+    pub fn remove_scoreboard(&self) {
+        let mut boards = self.boards.lock();
+        if boards.len() > 1 {
+            let n = boards.len();
+            boards.pop();
+            self.ctx.state.unset(&format!("score.{n}"));
+        }
+    }
+
+    /// Sets the shared ruleset; scoreboards restart striking only if its rules changed.
+    pub fn set_ruleset(&self, ruleset: Ruleset) {
+        *self.ruleset.lock() = ruleset.clone();
+        for b in self.boards.lock().iter_mut() {
+            let same = Ruleset {
+                name: b.strike.ruleset.name.clone(),
+                videogame: b.strike.ruleset.videogame.clone(),
+                ..ruleset.clone()
+            } == b.strike.ruleset;
+            if same {
+                b.strike.ruleset = ruleset.clone();
+            } else {
+                b.strike.set_ruleset(ruleset.clone());
+            }
+        }
+        self.export_ruleset();
+    }
+
+    fn export_ruleset(&self) {
+        let value = self.ruleset.lock().to_json(&self.stages(), false);
+        self.ctx.state.set("score.ruleset", value.clone());
+        for b in self.boards.lock().iter() {
+            self.ctx.state.set(&b.sb.key("ruleset"), value.clone());
+        }
+    }
+
+    /// Runs `f` on a scoreboard (by number, from 1).
+    pub fn with<T>(&self, n: i64, f: impl FnOnce(&mut Board) -> T) -> Result<T, ActionError> {
+        let mut boards = self.boards.lock();
+        let b = boards
+            .get_mut((n - 1) as usize)
+            .ok_or_else(|| ActionError::new(format!("Scoreboard {n} not found"), 404))?;
+        Ok(f(b))
+    }
+
+    /// Loads a set from the tournament on a scoreboard.
+    pub fn load_set(&self, n: i64, set_id: Value, no_mains: bool) {
+        let Some(manager) = &self.manager else { return };
+        let me = self.me.clone();
+        let id = set_id.clone();
+        manager.get_match(n as u32, set_id, true, no_mains, move |data| {
+            let (Some(hub), Some(data)) = (me.upgrade(), data) else { return };
+            let _ = hub.with(n, |b| {
+                if b.set_id.as_ref() != Some(&id) {
+                    b.strike.initialize();
+                }
+                b.set_id = Some(id.clone());
+                b.sb.change_set_data(&data.into());
+                hub.ctx.state.set(&b.sb.key("set_id"), id);
+            });
+        });
+    }
+
+    fn update_score(&self, b: &mut Board) {
+        if self.ctx.settings.get("general.control_score_from_stage_strike") != Some(false.into()) {
+            let won = &b.strike.current().won;
+            b.sb.change_set_data(&json!({"team1score": won[0].len(), "team2score": won[1].len()}));
+        }
+    }
+
+    /// Character keys for codenames in mains, which pages may send instead.
+    fn resolve_mains(&self, mains: &Value) -> Value {
+        let characters = self.ctx.games.loaded().characters.clone();
+        let resolve = |list: &Value| -> Value {
+            list.as_array()
+                .map(|l| {
+                    l.iter()
+                        .map(|e| {
+                            let mut e = e.clone();
+                            if let Some(name) = e.get(0).and_then(Value::as_str)
+                                && let Some((key, _)) = characters
+                                    .iter()
+                                    .find(|(_, c)| c.get("codename").and_then(Value::as_str) == Some(name))
+                            {
+                                e[0] = key.clone().into();
+                            }
+                            e
+                        })
+                        .collect::<Vec<_>>()
+                        .into()
+                })
+                .unwrap_or(list.clone())
+        };
+        match mains {
+            Value::Object(m) => m.iter().map(|(k, v)| (k.clone(), resolve(v))).collect::<Map<_, _>>().into(),
+            v => resolve(v),
+        }
+    }
+
+    fn set_team_data(&self, b: &mut Board, team: i64, player: i64, mut data: Value) {
+        if !data["mains"].is_null() {
+            data["mains"] = self.resolve_mains(&data["mains"]);
+        }
+        b.sb.change_set_data(&json!({"team": team, "player": player, "data": data}));
+    }
+
+    fn apply_characters(&self, b: &mut Board, ready: Option<Picks>) {
+        let Some(ready) = ready else { return };
+        let game = self.ctx.game_codename().unwrap_or_default();
+        for (t, players) in ready {
+            for (p, characters) in players.as_object().cloned().unwrap_or_default() {
+                let picks: Vec<Value> = characters
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|c| c.truthy())
+                    .collect();
+                self.set_team_data(b, t as i64, p.parse().unwrap_or(0), json!({"mains": { game.clone(): picks }}));
+            }
+        }
+        b.strike.export();
+    }
+
+    /// What a stage strike page needs: the ruleset, the teams and the strike state.
+    fn ruleset_page(&self, n: Value) -> Res {
+        let mut data = json!({"basedir": std::env::current_dir().unwrap_or_default().display().to_string()});
+        let count = self.boards.lock().len() as i64;
+        if count < 1 {
+            data["ruleset"] = self.ctx.state.get("score.ruleset").unwrap_or(json!({}));
+            return Ok(data.into());
+        }
+        let n = int(&n).clamp(1, count);
+        let state = |k: &str| self.ctx.state.get(&format!("score.{n}.{k}")).unwrap_or(Value::Null);
+        data["scoreboard"] = n.into();
+        data["scoreboards"] = (1..=count)
+            .map(|i| json!({"number": i, "name": format!("Scoreboard {i}")}))
+            .collect();
+        data["ruleset"] = state("ruleset")
+            .or(&self.ctx.state.get("score.ruleset").unwrap_or(json!({})))
+            .clone();
+        data["game"] = self.ctx.state.get("game.codename").unwrap_or(Value::Null);
+        data["ask_characters"] = self.ctx.settings.get("general.stage_strike_ask_characters").unwrap_or(true.into());
+        self.with(n, |b| {
+            data["characters_per_player"] = b.sb.characters.into();
+            data["players_per_team"] = b.sb.teams[0].players.len().into();
+            let teams = if b.sb.swapped { [2, 1] } else { [1, 2] };
+            data["teams"] = json!([null, null]);
+            for (i, t) in teams.into_iter().enumerate() {
+                let team = state(&format!("team.{}", i + 1));
+                let players = team["player"].as_object().cloned().unwrap_or_default();
+                let mut keys: Vec<_> = players.keys().cloned().collect();
+                keys.sort_by_key(|k| k.parse::<i64>().unwrap_or(0));
+                let name = team["teamName"].text().to_string();
+                let names: Vec<&str> = keys.iter().map(|k| players[k]["name"].text()).filter(|n| !n.is_empty()).collect();
+                data[format!("p{t}")] = if name.is_empty() { names.join(" / ") } else { name.clone() }.into();
+                data[format!("p{t}_country")] = players.get("1").map_or(Value::Null, |p| p["country"]["code"].clone());
+                let list: Vec<Value> = keys
+                    .iter()
+                    .map(|k| {
+                        let p = &players[k];
+                        let chars = p["character"].as_object().cloned().unwrap_or_default();
+                        let mut ck: Vec<_> = chars.keys().cloned().collect();
+                        ck.sort_by_key(|k| k.parse::<i64>().unwrap_or(0));
+                        let characters: Vec<Value> = ck
+                            .iter()
+                            .map(|c| {
+                                let c = &chars[c];
+                                if c["codename"].truthy() || c["en_name"].truthy() {
+                                    json!({"codename": c["codename"], "en_name": c["en_name"], "skin": c["skin"].as_i64().filter(|s| *s >= 0).unwrap_or(0)})
+                                } else {
+                                    Value::Null
+                                }
+                            })
+                            .collect();
+                        json!({"player": k.parse::<i64>().map_or(json!(k), Value::from), "name": p["name"].text(), "team": p["team"].text(), "characters": characters})
+                    })
+                    .collect();
+                data["teams"][t - 1] = json!({"team": i + 1, "name": name, "color": team["color"], "players": list});
+            }
+            for key in ["best_of", "match", "phase"] {
+                data[key] = state(key);
+            }
+            data["state"] = state("stage_strike").or(&json!({})).clone();
+            let score = b.strike.score();
+            data["score"] = json!(score);
+            data["character_lock"] = b.strike.character_lock_state(score);
+        })?;
+        Ok(data.into())
+    }
+
+    /// A stage strike action, recording which team's page did it.
+    fn act<T>(&self, n: &Value, team: &Value, f: impl FnOnce(&mut StageStrike) -> T) -> Result<T, ActionError> {
+        self.with(int(n), |b| {
+            b.strike.actor = team_number(team);
+            let r = f(&mut b.strike);
+            b.strike.actor = None;
+            r
+        })
+    }
+
+    fn not_your_turn(&self, n: &Value, team: &Value) -> Result<bool, ActionError> {
+        let Some(t) = team_number(team) else { return Ok(false) };
+        self.with(int(n), |b| {
+            b.strike.current().player != if b.sb.swapped { 2 - t as i8 } else { t as i8 - 1 }
+        })
+    }
+}
+
+impl Host for Hub {
+    fn scoreboard_number(&self, value: &Value) -> Result<i64, ActionError> {
+        let count = self.boards.lock().len() as i64;
+        if count < 1 {
+            return Err(ActionError::new("No scoreboard available", 503));
+        }
+        let n = match value {
+            Value::Number(n) => n.as_i64(),
+            Value::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
+            _ => None,
+        };
+        n.filter(|n| (1..=count).contains(n))
+            .ok_or_else(|| ActionError::new(format!("Scoreboard {} not found", py_str(value)), 404))
+    }
+
+    fn run(&self, action: &Action, args: Vec<Value>) -> Res {
+        let a = |i: usize| args.get(i).cloned().unwrap_or(Value::Null);
+        let n = int(&a(0));
+        let state = |key: &str| self.ctx.state.get(key).unwrap_or(Value::Null);
+        let turn = |sb: Value, team: Value| -> Result<Option<Reply>, ActionError> {
+            Ok(self.not_your_turn(&sb, &team)?.then(|| Reply::status("NOT_YOUR_TURN", 409)))
+        };
+        let ok = Ok(Reply::ok());
+        match action.name {
+            "ruleset" => self.ruleset_page(a(0)),
+            "stage_clicked" => {
+                if let Some(r) = turn(a(1), a(2))? {
+                    return Ok(r);
+                }
+                let stage = match a(0) {
+                    Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
+                    v => v,
+                };
+                self.act(&a(1), &a(2), |s| s.stage_clicked(stage["codename"].text()))?;
+                ok
+            }
+            "confirm_clicked" => {
+                if let Some(r) = turn(a(0), a(1))? {
+                    return Ok(r);
+                }
+                self.act(&a(0), &a(1), |s| s.confirm_clicked(false))?;
+                ok
+            }
+            "report_characters" | "character_select_report" => {
+                let team = team_number(&a(2));
+                let mut picks = a(0)["characters"].as_object().cloned().unwrap_or_default();
+                if let Some(t) = team {
+                    let own = picks.get(&t.to_string()).filter(|p| p.truthy()).cloned().unwrap_or(json!({}));
+                    picks = Map::from_iter([(t.to_string(), own)]);
+                }
+                let picks = Value::Object(picks);
+                self.with(int(&a(1)), |b| {
+                    let ready = if action.name == "report_characters" {
+                        b.strike.report_characters(&picks, team)
+                    } else {
+                        let (accepted, ready) = b.strike.select_characters(&picks, team);
+                        if !accepted {
+                            return Reply::status("ALREADY_PICKED", 409);
+                        }
+                        ready
+                    };
+                    self.apply_characters(b, ready);
+                    Reply::ok()
+                })
+            }
+            "rps_win" => {
+                let winner = int(&a(0)) as i8;
+                self.act(&a(1), &a(2), |s| s.rps_result(winner))?;
+                ok
+            }
+            "match_win" => {
+                let team = team_number(&a(2));
+                self.with(int(&a(1)), |b| {
+                    b.strike.actor = team;
+                    let applied = b.strike.report_winner(int(&a(0)), team);
+                    b.strike.actor = None;
+                    if !applied {
+                        return Reply::from("WAITING_FOR_OTHER_TEAM");
+                    }
+                    self.update_score(b);
+                    Reply::ok()
+                })
+            }
+            "set_gentlemans" => {
+                if let Some(r) = turn(a(1), a(2))? {
+                    return Ok(r);
+                }
+                let value = a(0).truthy();
+                self.act(&a(1), &a(2), |s| s.set_gentlemans(value))?;
+                ok
+            }
+            "stage_strike_undo" | "stage_strike_redo" => self.with(n, |b| {
+                let team = team_number(&a(1));
+                let undo = action.name == "stage_strike_undo";
+                if !(if undo { b.strike.can_undo(team) } else { b.strike.can_redo(team) }) {
+                    return Reply::status("NOT_YOUR_ACTION", 409);
+                }
+                if undo {
+                    b.strike.undo()
+                } else {
+                    b.strike.redo()
+                }
+                self.update_score(b);
+                Reply::ok()
+            }),
+            "reset" => {
+                if team_number(&a(1)).is_some() {
+                    return Ok(Reply::status("NOT_ALLOWED", 403));
+                }
+                self.with(n, |b| {
+                    b.strike.initialize();
+                    self.update_score(b);
+                })?;
+                ok
+            }
+            "post_score" => {
+                let mut score = a(1);
+                score["as_displayed"] = true.into();
+                self.with(n, |b| b.sb.change_set_data(&score))?;
+                ok
+            }
+            "team_scoreup" | "team_scoredown" => {
+                let t = (int(&a(1)) - 1) as usize;
+                let change = if action.name == "team_scoreup" { 1 } else { -1 };
+                self.with(n, |b| b.sb.set_score(t, b.sb.score[t] + change))?;
+                ok
+            }
+            "team_color" => {
+                self.with(n, |b| b.sb.set_team_color((int(&a(1)) - 1) as usize, &a(2), false))?;
+                ok
+            }
+            "team_info" => {
+                if !a(2).is_object() {
+                    return Ok("ERROR : team must be 1 or 2".into());
+                }
+                self.with(n, |b| b.sb.team_info((int(&a(1)) - 1) as usize, &a(2)))?;
+                ok
+            }
+            "get_scoreboard" => Ok(state(&format!("score.{n}")).into()),
+            "set_route" => {
+                self.with(n, |b| {
+                    if !a(1).is_null() {
+                        b.sb.set_best_of(int(&a(1)));
+                    }
+                    match a(2) {
+                        Value::Null => {}
+                        v => b.sb.set_phase(&py_str(&v)),
+                    }
+                    match a(3) {
+                        Value::Null => {}
+                        v => b.sb.set_match(&py_str(&v)),
+                    }
+                    if !a(4).is_null() {
+                        b.sb.set_players_per_team(int(&a(4)) as usize);
+                    }
+                    if !a(5).is_null() {
+                        b.sb.set_characters_per_player(int(&a(5)) as usize);
+                    }
+                    if !a(6).is_null() {
+                        b.sb.change_set_data(&json!({format!("team{}losers", py_str(&a(7))): a(6).truthy(), "as_displayed": true}));
+                    }
+                })?;
+                ok
+            }
+            "set_team_data" => {
+                self.with(n, |b| self.set_team_data(b, int(&a(1)), int(&a(2)), a(3)))?;
+                ok
+            }
+            "set_game" => {
+                let codename = a(0)["codename"].text().to_string();
+                if !self.ctx.games.games().contains_key(&codename) {
+                    return Ok(format!("Could not find game {codename}").into());
+                }
+                self.ctx.games.load_game(&codename, a(0)["mods_active"].truthy(), true);
+                ok
+            }
+            "get_games" => Ok(self.ctx.games.web_games().into()),
+            "get_current_game" => Ok(state("game").into()),
+            "get_match_names" => {
+                let t = self.ctx.terms.read();
+                Ok(json!({"match": t.match_names, "phase": t.phase_names}).into())
+            }
+            "get_characters" => Ok(self.ctx.games.web_characters().into()),
+            "get_variants" => Ok(self.ctx.games.web_variants().into()),
+            "swap_teams" => {
+                self.with(n, |b| b.sb.swap_teams())?;
+                ok
+            }
+            "get_swap" => Ok(self.with(n, |b| if b.sb.swapped { "True" } else { "False" })?.into()),
+            "reset_scores" => {
+                self.with(n, |b| (0..2).for_each(|t| b.sb.set_score(t, 0)))?;
+                ok
+            }
+            "reset_match" | "clear_all" => {
+                self.with(n, |b| {
+                    b.sb.clear_score();
+                    b.sb.set_best_of(0);
+                    if action.name == "clear_all" {
+                        b.sb.set_players_per_team(1);
+                        b.sb.set_characters_per_player(1);
+                        (0..2).for_each(|t| (0..b.sb.teams[t].players.len()).for_each(|p| b.sb.clear_player(t, p, false)));
+                        b.set_id = None;
+                    }
+                })?;
+                ok
+            }
+            "reset_players" => {
+                self.with(n, |b| {
+                    (0..2).for_each(|t| (0..b.sb.teams[t].players.len()).for_each(|p| b.sb.clear_player(t, p, false)));
+                    b.set_id = None;
+                })?;
+                ok
+            }
+            "load_set" => {
+                let no_mains = a(2).truthy() || self.ctx.settings.get_bool("general.force_no_mains_on_new_set_loads");
+                if !a(1).is_null() {
+                    let id = if a(1).is_string() { a(1) } else { "0".into() };
+                    self.with(n, |_| ())?;
+                    self.load_set(n, id, no_mains);
+                }
+                ok
+            }
+            "get_set" => Ok(self.with(n, |b| b.set_id.as_ref().map_or("0".into(), py_str))?.into()),
+            "get_sets" | "get_match" => {
+                let Some(p) = self.manager.as_ref().and_then(|m| m.provider()) else {
+                    return Ok(json!([]).into());
+                };
+                let result = if action.name == "get_sets" {
+                    p.get_matches(a(0).truthy(), None, None)
+                        .map(|m| Value::from(m.into_iter().map(Value::from).collect::<Vec<_>>()))
+                } else {
+                    p.get_match(&a(0)).map(Value::from)
+                };
+                result.map(Reply::from).map_err(|e| ActionError::new(e.to_string(), 500))
+            }
+            "get_comms" => Ok(state("commentary").into()),
+            "get_playerdb" => Ok(Value::from(
+                self.ctx
+                    .db
+                    .snapshot()
+                    .into_iter()
+                    .map(|(k, v)| (k, Value::from(v)))
+                    .collect::<Map<_, _>>(),
+            )
+            .into()),
+            "stream_queue" => Ok(state("stream_queue").or(&json!({})).clone().into()),
+            "load_player_from_tag" => {
+                let tag = py_str(&a(1));
+                if a(1).is_null() {
+                    return Ok("No tag provided".into());
+                }
+                let player = self.ctx.db.get(&tag).or_else(|| self.ctx.db.get_by_gamer_tag(&tag));
+                let loaded = self.with(n, |b| {
+                    let mut t = (int(&a(2)) - 1) as usize;
+                    if b.sb.swapped && t < 2 {
+                        t = 1 - t;
+                    }
+                    let p = (int(&a(3)) - 1) as usize;
+                    let fits = t < 2 && p < b.sb.teams[t].players.len();
+                    if let (true, Some(player)) = (fits, &player) {
+                        b.sb.set_player_data(t, p, &player.clone().into(), false, true, a(4).truthy());
+                    }
+                    fits && player.is_some()
+                })?;
+                Ok(if loaded { "OK" } else { "ERROR" }.into())
+            }
+            "load_tournament" => {
+                let url = py_str(&a(0));
+                let Some(manager) = &self.manager else { return ok };
+                if a(0).is_null() || url.is_empty() {
+                    self.ctx.settings.set("TOURNAMENT_URL", Value::Null);
+                    manager.set_tournament("", false);
+                    return ok;
+                }
+                if matches!(lookup::parse_tournament_input(&url), Some(Parsed::Tournament { .. })) {
+                    return Ok(
+                        "ERROR: This is a tournament, not an event. Get its events from /tournament-events and load one of their URLs"
+                            .into(),
+                    );
+                }
+                let url = lookup::normalize_event_url(&url);
+                self.ctx.settings.set("TOURNAMENT_URL", url.clone().into());
+                manager.set_tournament(&url, false);
+                ok
+            }
+            "get_tournament_events" => Ok(match lookup::parse_tournament_input(&py_str(&a(0))) {
+                None => json!({"error": "invalid_url", "message": "Not a tournament or event URL"}),
+                Some(Parsed::Event { url }) => {
+                    json!({"error": "is_event", "message": "This is already an event URL; load it with /set-tournament", "url": url})
+                }
+                Some(Parsed::Tournament { slug, short, .. }) => match lookup::fetch_tournament_events(&Client::default(), &slug, short) {
+                    Ok(v) => v,
+                    Err(LookupError::NotFound(s)) => json!({"error": "not_found", "message": format!("Tournament '{s}' was not found")}),
+                    Err(LookupError::NoEvents(s)) => json!({"error": "no_events", "message": format!("Tournament '{s}' has no events")}),
+                },
+            }
+            .into()),
+            "get_states" => {
+                let code = py_str(&a(0));
+                if a(0).is_null() || code.is_empty() {
+                    return Ok(Reply::status("countryCode not specified", 400));
+                }
+                Ok(self
+                    .ctx
+                    .countries
+                    .countries
+                    .get(&code)
+                    .map_or(Value::Null, |c| {
+                        c.get("states").filter(|s| s.truthy()).cloned().unwrap_or(json!({}))
+                    })
+                    .into())
+            }
+            "set_current_stage" => {
+                let codename = a(1);
+                let data = codename
+                    .as_str()
+                    .filter(|c| !c.is_empty())
+                    .and_then(|c| self.ctx.state.get(&format!("game.stages.{c}")));
+                let _block = self.ctx.state.save_block();
+                self.ctx.state.set(&format!("score.{n}.stage_strike.selectedStage"), codename);
+                self.ctx.state.set(&format!("score.{n}.stage_strike.selectedStageData"), data);
+                ok
+            }
+            name if name.starts_with("team_battle") || name == "get_team_battle" => not_available("Crew/Team Battle not available", 503),
+            name if name.starts_with("display") => not_available("NO_DISPLAY_CONTROLS", 503),
+            name if name.starts_with("bracket_focus") || name == "update_bracket_sets" => not_available("NO_BRACKET", 404),
+            "stream_queue_refresh" | "stream_queue_load_next" => not_available("NO_STREAM_QUEUE", 404),
+            _ => ok,
+        }
+    }
+}
