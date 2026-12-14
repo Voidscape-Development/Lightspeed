@@ -91,6 +91,11 @@ impl StartGG {
         }))
     }
 
+    /// Whether both are the same provider (not just for the same event).
+    pub fn same(&self, other: &StartGG) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn url(&self) -> String {
         self.url.read().clone()
     }

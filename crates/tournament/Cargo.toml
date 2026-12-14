@@ -1,0 +1,16 @@
+[package]
+name = "lightspeed-tournament"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+lightspeed-core.workspace = true
+lightspeed-db = { path = "../db" }
+lightspeed-games = { path = "../games" }
+lightspeed-startgg = { path = "../startgg" }
+log.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
