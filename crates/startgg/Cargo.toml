@@ -1,0 +1,20 @@
+[package]
+name = "lightspeed-startgg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lightspeed-core.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+indexmap.workspace = true
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+
+[dev-dependencies]
+flate2 = "1"
+sha1_smol = "1"
+tempfile.workspace = true

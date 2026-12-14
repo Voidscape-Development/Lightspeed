@@ -1,0 +1,249 @@
+/* One accent drives the frame, divider, sponsors and winning scores: the
+   theme's primary color (main.css's --accent-color, which follows the layout
+   theme when its colors are on) */
+:root {
+  --rs-accent: var(--accent-color);
+  --rs-accent-light: color-mix(in srgb, var(--rs-accent) 55%, #ffffff);
+  --rs-accent-dark: color-mix(in srgb, var(--rs-accent) 40%, #000000);
+  --rs-gradient: linear-gradient(135deg, var(--rs-accent), var(--rs-accent-light));
+  --rs-shadow: 0 3px 6px rgba(0, 0, 0, 0.6);
+}
+
+body {
+  font-family: var(--font);
+  font-weight: 700;
+  margin: 0;
+  overflow: hidden;
+  text-transform: uppercase;
+}
+
+body.hd-text-none {
+  text-transform: none;
+}
+
+.frame {
+  position: absolute;
+  inset: 40px 10px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 36px 30px;
+  color: var(--text-color);
+  text-shadow: var(--rs-shadow);
+  border: 10px solid transparent;
+  border-radius: var(--border-radius);
+  background:
+    linear-gradient(160deg, color-mix(in srgb, var(--rs-accent) 22%, var(--bg-color)), var(--bg-color) 65%) padding-box,
+    var(--rs-gradient) border-box;
+  box-shadow: 0 0 24px rgba(0, 0, 0, 0.5);
+}
+
+.title {
+  text-align: center;
+  font-size: 44px;
+  letter-spacing: 3px;
+}
+
+.players {
+  display: flex;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  margin-bottom: 26px;
+  border-bottom: 3px solid;
+  border-image: linear-gradient(90deg, transparent, var(--rs-accent) 15%, var(--rs-accent-light) 85%, transparent) 1;
+}
+
+.players > div {
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.players .text {
+  place-content: start;
+}
+
+.player_2 {
+  text-align: right;
+}
+
+.player_2 .text {
+  place-content: end;
+}
+
+.sponsor {
+  font-size: 46px;
+  line-height: 1.1;
+  color: var(--rs-accent-light);
+}
+
+.name {
+  font-size: 52px;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.recent_sets_content {
+  flex-grow: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 30px;
+  position: relative;
+}
+
+.set_container {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 112px;
+  padding: 0 16px;
+  white-space: nowrap;
+}
+
+.set_col {
+  position: relative;
+  z-index: 1;
+  width: 50%;
+  overflow: hidden;
+  padding: 0 24px;
+  font-size: 32px;
+  line-height: 1.2;
+}
+
+.col_1 {
+  text-align: right;
+  border-right: 5px solid var(--text-color);
+}
+
+.set_text,
+.set_subtext {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.set_subtext {
+  opacity: 0.85;
+}
+
+.score {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  width: 96px;
+  height: 96px;
+  line-height: 96px;
+  text-align: center;
+  font-size: 56px;
+  border-radius: calc(var(--border-radius) * 1.2);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.6);
+}
+
+.score.won {
+  color: var(--on-accent-color);
+  text-shadow: none;
+  background: linear-gradient(to bottom, var(--rs-accent-light), var(--rs-accent));
+}
+
+.score.lost {
+  color: color-mix(in srgb, var(--text-color) 45%, transparent);
+  background: linear-gradient(to bottom, var(--rs-accent-dark), color-mix(in srgb, var(--rs-accent) 20%, #000000));
+}
+
+.wifi_icon {
+  display: inline-block;
+  width: 28px;
+  height: 28px;
+  margin-right: 8px;
+  vertical-align: middle;
+  background-color: var(--text-color);
+  -webkit-mask: url(./wifi.svg) center / contain no-repeat;
+}
+
+.p1_char,
+.p2_char {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30%;
+  overflow: hidden;
+  /* Keeps the characters' own z-index under the scores */
+  z-index: 0;
+}
+
+.p1_char {
+  left: 0;
+}
+
+.p2_char {
+  right: 0;
+}
+
+.p1_char .hd_character > div:first-child {
+  mask-image: linear-gradient(to right, black 10%, transparent 100%);
+  opacity: 0.5;
+}
+
+.p2_char .hd_character > div:first-child {
+  mask-image: linear-gradient(to left, black 10%, transparent 100%);
+  opacity: 0.5;
+}
+
+.empty {
+  text-align: center;
+  font-size: 40px;
+}
+
+.lds-ring {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.lds-ring div {
+  position: absolute;
+  width: 200px;
+  height: 200px;
+  box-sizing: border-box;
+  border: 36px solid transparent;
+  border-top-color: var(--rs-accent);
+  border-radius: 50%;
+  animation: lds-ring 1.2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+}
+
+.lds-ring div:nth-child(1) {
+  animation-delay: -0.45s;
+}
+
+.lds-ring div:nth-child(2) {
+  animation-delay: -0.3s;
+}
+
+.lds-ring div:nth-child(3) {
+  animation-delay: -0.15s;
+}
+
+@keyframes lds-ring {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Squircle corners where the browser has corner-shape (Chromium 139+); a
+   squircle reads smaller than a circle arc, so the radius is larger */
+@supports (corner-shape: squircle) {
+  .frame,
+  .score {
+    corner-shape: squircle;
+  }
+
+  .frame {
+    border-radius: calc(var(--border-radius) * 4);
+  }
+
+  .score {
+    border-radius: calc(var(--border-radius) * 2.5);
+  }
+}

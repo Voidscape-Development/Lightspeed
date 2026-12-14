@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <script src="../include/globals.js"></script>
+    <link rel="stylesheet" href="../main.css" />
+    <link rel="stylesheet" href="../include/bracket.css" />
+    <link rel="stylesheet" href="./index.css" />
+  </head>
+  <body>
+    <svg class="lines base"></svg>
+    <svg class="lines win"></svg>
+    <div class="center_container"></div>
+    <div class="winners_container"></div>
+    <div class="losers_container"></div>
+    <div class="winners_icons"></div>
+    <div class="losers_icons"></div>
+    <div class="pool_container"></div>
+    <div class="standings_container hidden"><div class="standings"></div></div>
+    <div class="header">
+      <div class="bg"></div>
+      <div class="title"></div>
+    </div>
+    <div class="trophy"></div>
+    <script>
+      HD.page({ online_picture: true });
+    </script>
+    <script src="../include/bracket.js"></script>
+    <script src="index.js"></script>
+  </body>
+</html>

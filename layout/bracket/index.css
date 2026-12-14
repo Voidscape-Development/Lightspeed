@@ -1,0 +1,453 @@
+:root {
+  --player-height: 24;
+  --name-size: 14;
+  --score-size: 14;
+  --set-gap: 2;
+  --flag-height: 8;
+  --title-size: 100px;
+  --lines: black;
+}
+
+body {
+  font-family: var(--font);
+  font-weight: bold;
+  overflow: hidden;
+  margin: 0;
+  width: 100vw;
+  height: 100vh;
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.12))
+    drop-shadow(0 3px 1px rgba(0, 0, 0, 0.14))
+    drop-shadow(0 1px 5px rgba(0, 0, 0, 0.12))
+    drop-shadow(0 -1px 2px rgba(0, 0, 0, 0.1));
+  letter-spacing: 1px;
+}
+
+.container {
+  color: var(--text-color);
+  overflow: hidden;
+  display: flex;
+  box-sizing: border-box;
+  border-radius: calc(var(--border-radius) / 2);
+  background-color: var(--bg-color);
+  align-items: center;
+  justify-content: center;
+  place-content: center;
+}
+
+.title {
+  width: 100%;
+  height: var(--title-size);
+  padding: 16px 24px;
+  box-sizing: border-box;
+  font-size: 20px;
+}
+
+.title .container {
+  width: 100%;
+  height: 100%;
+}
+
+.tournament_name .text,
+.event_name .text {
+  justify-content: left;
+}
+
+.bracket_name .text,
+.pool_name .text {
+  justify-content: right;
+}
+
+.title .col {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0 16px;
+}
+
+.tournament_name {
+  font-size: 24px;
+}
+
+.winners_container {
+  display: flex;
+  flex-direction: row;
+  gap: 8px 32px;
+  flex-wrap: nowrap;
+  justify-content: center;
+  align-content: center;
+  width: 100vw;
+  height: calc(60vh - var(--title-size));
+  position: absolute;
+  top: calc(0% + var(--title-size));
+  padding-left: 80px;
+  padding-right: 80px;
+  box-sizing: border-box;
+  padding-top: 30px;
+  justify-content: center;
+}
+
+.losers_only .winners_container {
+  height: 0;
+  visibility: hidden;
+}
+
+.winners_only .winners_container {
+  height: calc(100vh - var(--title-size));
+}
+
+.losers_container {
+  display: flex;
+  flex-direction: row;
+  gap: 8px 32px;
+  flex-wrap: nowrap;
+  justify-content: center;
+  align-content: center;
+  width: 100vw;
+  height: 40vh;
+  position: absolute;
+  top: 60vh;
+  padding-left: 80px;
+  padding-right: 80px;
+  box-sizing: border-box;
+  padding-top: 30px;
+  justify-content: center;
+}
+
+.losers_only .losers_container {
+  height: calc(100vh - var(--title-size));
+  top: calc(0% + var(--title-size));
+}
+
+.winners_only .losers_container {
+  height: 0;
+  visibility: hidden;
+}
+
+.round {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: 0px;
+  flex: 1 1 0;
+  max-width: 320px;
+  min-width: 0;
+}
+
+.round_name {
+  position: absolute;
+  top: -30px;
+  align-self: center;
+  width: 100%;
+  font-size: 20px;
+  box-sizing: border-box;
+  padding: 2px 8px;
+  color: var(--text-color);
+  border-radius: calc(var(--border-radius) / 2);
+  background-color: var(--bg-color);
+}
+
+/* Play-in rounds: their sets next to the slot they feed, spacers where
+   there's no play-in */
+.play_in {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.set_spacer {
+  visibility: hidden;
+}
+
+.slot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background-color: var(--bg-color);
+  border-radius: calc(var(--border-radius) / 2);
+  overflow: hidden;
+}
+
+.slot .title {
+  width: 100%;
+  font-size: 34px;
+  margin: 0px 0;
+  padding: 8px 8px;
+  height: 70px;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.player.container {
+  position: relative;
+  width: 100%;
+  height: calc(var(--player-height) * 1px);
+  transition: filter 0.4s linear;
+}
+
+.name_twitter {
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  justify-content: center;
+  padding-left: 8px;
+  padding-right: 8px;
+  box-sizing: border-box;
+  align-items: flex-start;
+}
+
+.filler {
+  display: flex;
+  width: 120px;
+  flex-grow: 0;
+  flex-shrink: 0;
+}
+
+.name_twitter .name {
+  font-size: calc(var(--name-size) * 1px);
+  max-width: 100%;
+}
+
+.name_twitter .twitter {
+  font-size: 24px;
+  max-width: 100%;
+}
+
+.twitter_logo {
+  -webkit-mask-image: url(../icons/twitter.svg);
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  background: var(--text-color);
+  width: 18px;
+  height: 18px;
+  margin-right: 6px;
+}
+
+.logo {
+  width: 120px;
+  height: 120px;
+  background-image: url("../logo.png");
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
+  border-radius: var(--border-radius);
+  margin-left: 16px;
+}
+
+.icon {
+  flex-shrink: 0;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  overflow: hidden;
+  background-color: #3f3f46;
+  height: calc(var(--player-height) * 1px);
+}
+
+.icon div:not(.text) {
+  width: calc(var(--player-height) * 1px);
+  height: calc(var(--player-height) * 1px);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-color: #3f3f46;
+}
+
+.icon.stockicon div {
+  width: 100%;
+  height: 100%;
+}
+
+.flags {
+  display: flex;
+  flex-direction: row;
+  gap: 2px;
+  height: 100%;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-left: 4px;
+  margin-right: 4px;
+}
+
+.flag {
+  display: inline-block;
+  object-fit: cover;
+  width: calc(var(--flag-height) * 1px);
+  height: calc(var(--flag-height) * 0.7px);
+  border-radius: 3px;
+}
+
+.avatar:not(.text_empty), .online_avatar:not(.text_empty) {
+  object-fit: cover;
+  width: 32px;
+  height: 32px;
+}
+
+.sponsor_icon {
+  display: inline-block;
+  object-fit: contain;
+  width: calc(var(--flag-height) * 1px);
+  height: calc(var(--flag-height) * 1px);
+  border-radius: var(--border-radius);
+}
+
+.character_container {
+  display: flex;
+  overflow: hidden;
+  height: 100%;
+  width: 60%;
+  flex-shrink: 0;
+  margin-top: 0;
+  position: absolute;
+  right: 0;
+  z-index: -999;
+  -webkit-mask-image: -webkit-linear-gradient(
+    right,
+    #ffffff 0%,
+    #ffffff 70%,
+    #ffffff00 100%
+  );
+}
+
+.hd_character_img {
+  opacity: 0.5;
+}
+
+.hd_variant_icon {
+  height: 90%;
+  left: 25%;
+}
+
+.score {
+  width: 40px;
+  height: 100px;
+  font-size: calc(var(--score-size) * 1px);
+  flex-grow: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--p1-score-color);
+  margin-left: 0;
+  padding-right: 8px;
+  margin-right: -8px;
+  background: var(--bracket-score-bg, var(--p1-score-bg-color));
+  text-align: center;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.sponsor {
+  color: var(--accent-color);
+}
+
+.slot_p_0 {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.slot_p_1 {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.lines path {
+  stroke: var(--bracket-line-color, var(--lines));
+  stroke-width: 5;
+}
+
+/* Where the players going on go, after their arrows out of the phase */
+.progression_label {
+  position: absolute;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  font-size: 20px;
+  padding: 2px 8px;
+  color: var(--text-color);
+  border-radius: calc(var(--border-radius) / 2);
+  background-color: var(--bg-color);
+}
+
+.lines {
+  width: 100vw;
+  height: 100vh;
+  position: absolute;
+  top: 0;
+  z-index: -1;
+}
+/* The winner's score, in the theme's winner color when there's one */
+.player.won .score {
+  background: var(--bracket-winner-color, var(--bracket-score-bg, var(--p1-score-bg-color)));
+  color: var(--on-bracket-winner-color, var(--p1-score-color));
+}
+
+.sponsor_icon:not(.text_empty) {
+  background: var(--bracket-sponsor-bg, transparent);
+}
+
+.seed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: calc(var(--player-height) * 0.8px);
+  height: 100%;
+  font-size: calc(var(--name-size) * 0.75px);
+  opacity: 0.7;
+}
+
+.seed.text_empty {
+  display: none;
+}
+
+/* What a set still waiting for a player waits for, e.g. "Winner of C" */
+.pending_source {
+  font-style: italic;
+  font-weight: normal;
+  opacity: 0.6;
+}
+
+/* The set's letter, on its left (Layout themes > Bracket) */
+.set_identifier {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  z-index: 1;
+  color: var(--p1-score-color);
+  background: var(--bracket-score-bg, var(--p1-score-bg-color));
+}
+
+body.hd-bracket-show-identifier .slot .player {
+  padding-left: 18px;
+}
+
+/* No losers side (single elimination): the bracket takes the whole height,
+   with the 3rd place match under the final */
+.no_lower .winners_container {
+  height: calc(100vh - var(--title-size));
+}
+
+.no_lower .losers_container {
+  display: none;
+}
+
+.round.side_third_place {
+  justify-content: flex-end;
+  padding-bottom: 40px;
+}
+
+/* Standings page */
+.standings_only .winners_container,
+.standings_only .losers_container {
+  display: none;
+}

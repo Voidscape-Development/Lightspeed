@@ -1,0 +1,59 @@
+query TournamentStandingsQuery($eventSlug: String!, $playerNumber: Int!) {
+	event(slug: $eventSlug) {
+		standings(query: {page: $playerNumber, perPage: 1}) {
+			pageInfo {
+				total
+			}
+			nodes {
+				setRecordWithoutByes
+				entrant {
+					id
+					name
+					initialSeedNum
+					participants {
+						player {
+							id
+							gamerTag
+							prefix
+							name
+						}
+						user {
+							id
+							prefix
+							name
+							genderPronoun
+							location {
+								country
+								state
+								city
+							}
+							authorizations {
+								type
+								externalUsername
+							}
+							images(type: "profile") {
+								url
+							}
+						}
+					}
+					paginatedSets(page: 1, perPage: 64, sortType: RECENT, filters: { hideEmpty: true }) {
+						nodes {
+							games {
+								selections {
+									entrant {
+										participants {
+											player {
+												id
+											}
+										}
+									}
+									selectionValue
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}

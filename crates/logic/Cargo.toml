@@ -1,0 +1,27 @@
+[package]
+name = "lightspeed-logic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lightspeed-core.workspace = true
+indexmap = { workspace = true, features = ["serde"] }
+log.workspace = true
+parking_lot.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json.workspace = true
+base64 = "0.22"
+hmac = "0.13"
+sha2 = "0.11"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+jiff = "0.2"
+uuid = { version = "1", features = ["v4"] }
+lightspeed-db = { path = "../db" }
+lightspeed-games = { path = "../games" }
+lightspeed-server = { path = "../server" }
+lightspeed-startgg = { path = "../startgg" }
+lightspeed-tournament = { path = "../tournament" }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,56 @@
+name: Release
+
+# Builds HyperDrive for Windows, macOS and Linux. A v* tag publishes the zips as a release;
+# otherwise they're the run's artifacts.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows, exe: HyperDrive.exe }
+          - { os: macos-latest, name: macos, exe: HyperDrive }
+          - { os: ubuntu-latest, name: linux, exe: HyperDrive }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+      - run: cargo build --release -p hyperdrive
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/HyperDrive/stage_strike_app
+          cp target/release/${{ matrix.exe }} dist/HyperDrive/
+          cp -r assets layout dist/HyperDrive/
+          cp -r stage_strike_app/build dist/HyperDrive/stage_strike_app/
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then 7z a ../HyperDrive-${{ matrix.name }}.zip HyperDrive; else zip -qr ../HyperDrive-${{ matrix.name }}.zip HyperDrive; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HyperDrive-${{ matrix.name }}
+          path: HyperDrive-${{ matrix.name }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" HyperDrive-*.zip --title "HyperDrive $GITHUB_REF_NAME" --generate-notes

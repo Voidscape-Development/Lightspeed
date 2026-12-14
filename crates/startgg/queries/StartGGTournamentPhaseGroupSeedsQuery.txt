@@ -1,0 +1,52 @@
+query TournamentPhaseGroupSeedsQuery($id: ID!, $page: Int!, $perPage: Int!) {
+	phaseGroup(id: $id) {
+		seeds(query: {page: $page, perPage: $perPage}) {
+			pageInfo {
+				totalPages
+			}
+			nodes {
+				id
+				seedNum
+				progressionSource {
+					originPhaseGroup {
+						id
+					}
+				}
+				entrant {
+					id
+					name
+					participants {
+						player {
+							id
+							gamerTag
+							prefix
+							name
+						}
+						user {
+							id
+							slug
+							prefix
+							name
+							genderPronoun
+							location {
+								country
+								state
+								city
+							}
+							authorizations {
+								type
+								externalUsername
+							}
+							images(type: "profile") {
+								url
+							}
+						}
+					}
+				}
+			}
+		}
+		progressionsOut {
+			id
+		}
+	}
+}

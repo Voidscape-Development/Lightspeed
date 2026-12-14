@@ -1,0 +1,33 @@
+query TournamentDataQuery($eventSlug: String!) {
+	event(slug: $eventSlug) {
+		id
+		videogame {
+			id
+			name
+		}
+		isOnline
+		name
+		numEntrants
+		startAt
+		endAt
+		tournament {
+			name
+			shortSlug
+			venueAddress
+			city
+			addrState
+			numAttendees
+			timezone
+			hashtag
+			links {
+				discord
+			}
+			startAt
+			endAt
+			images {
+				type
+				url
+			}
+		}
+	}
+}

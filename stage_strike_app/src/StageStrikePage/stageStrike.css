@@ -1,0 +1,38 @@
+/* What Tailwind classes don't cover: the animations */
+
+.ss-turn {
+  animation: ss-pulse 1.8s ease-in-out infinite;
+}
+
+/* The marker over a stage pops in */
+.ss-marker {
+  animation: ss-stamp 200ms ease-out;
+}
+
+@keyframes ss-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 1px var(--color), 0 0 10px color-mix(in srgb, var(--color) 25%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 1px var(--color), 0 0 22px color-mix(in srgb, var(--color) 50%, transparent);
+  }
+}
+
+/* scale, not transform: Tailwind centers the marker with translate */
+@keyframes ss-stamp {
+  from {
+    scale: 1.6;
+    opacity: 0;
+  }
+  to {
+    scale: 1;
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-turn,
+  .ss-marker {
+    animation: none;
+  }
+}
