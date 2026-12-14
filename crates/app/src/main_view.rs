@@ -10,9 +10,12 @@ use crate::settings::{PlayerDbView, SettingsView};
 use crate::theme::STATUS_OK;
 use crate::ui::{self, Picker};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::dock::{
+    BasePanel, DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent, PanelId, panel_handle, register_panel,
+};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -41,6 +44,136 @@ const WIDGETS: [(&str, &str); 9] = [
     ("Display Controls", "eye"),
 ];
 
+/// Where the arrangement of the widgets is kept in the settings: the one in use, the saved
+/// workspaces by name, and the name of the one last picked
+const LAYOUT: &str = "lightspeed.layout";
+const WORKSPACES: &str = "lightspeed.workspaces";
+const WORKSPACE: &str = "lightspeed.workspace";
+
+/// One of the widgets as a dockable panel.
+pub struct Widget {
+    ix: usize,
+    view: AnyView,
+    focus: FocusHandle,
+    dock: WeakEntity<DockArea>,
+    /// Its own window, while it's out of the tabs
+    window: Option<AnyWindowHandle>,
+}
+
+/// Takes a widget out of the tabs into a window of its own; closing it puts it back.
+fn pop_out(me: Entity<Widget>, window: &mut Window, cx: &mut App) {
+    let widget = me.read(cx);
+    let (dock, view, name, main) = (
+        widget.dock.clone(),
+        widget.view.clone(),
+        WIDGETS[widget.ix].0,
+        window.window_handle(),
+    );
+    let _ = dock.update(cx, |d, cx| d.remove_panel(me.clone(), window, cx));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(720.)), cx)),
+        ..Default::default()
+    };
+    let this = me.clone();
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title(name);
+        window.on_window_should_close(cx, move |_, cx| {
+            me.update(cx, |w, _| w.window = None);
+            let _ = main.update(cx, |_, window, cx| {
+                dock.update(cx, |d, cx| {
+                    d.add_panel_view(panel_handle(me.clone()), DockPlacement::Center, None, window, cx)
+                })
+            });
+            true
+        });
+        cx.new(|_| Detached(view))
+    });
+    cx.spawn(async move |cx| {
+        if let Ok((handle, _)) = opened.await {
+            this.update(cx, |w, _| w.window = Some(handle));
+        }
+    })
+    .detach();
+}
+
+impl Widget {
+    /// Closes its own window, if it's in one, without putting it back in the tabs.
+    fn close_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.window.take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+}
+
+/// A widget in a window of its own.
+struct Detached(AnyView);
+
+impl Render for Detached {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("detached")
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .overflow_y_scrollbar()
+            .child(self.0.clone())
+    }
+}
+
+impl EventEmitter<PanelEvent> for Widget {}
+
+impl Focusable for Widget {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl BasePanel for Widget {
+    fn panel_name(&self) -> &'static str {
+        WIDGETS[self.ix].0
+    }
+}
+
+impl Panel for Widget {
+    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (name, icon) = WIDGETS[self.ix];
+        h_flex()
+            .gap_1p5()
+            .when(!icon.is_empty(), |t| t.child(ui::icon(icon).small()))
+            .child(name)
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+
+    fn dropdown_menu(&mut self, menu: PopupMenu, _: &mut Window, cx: &mut Context<Self>) -> PopupMenu {
+        let me = cx.entity();
+        menu.item(PopupMenuItem::new("Open in its own window").on_click(move |_, window, cx| pop_out(me.clone(), window, cx)))
+    }
+}
+
+impl Render for Widget {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().id("widget").size_full().overflow_y_scrollbar().child(self.view.clone())
+    }
+}
+
+/// The Scoreboard Manager, drawn by the window: it holds the scoreboards and their set lists.
+struct Boards(WeakEntity<MainView>, bool);
+
+impl Render for Boards {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(main) = self.0.upgrade() else {
+            return div().into_any_element();
+        };
+        if !std::mem::replace(&mut self.1, true) {
+            cx.observe(&main, |_, _, cx| cx.notify()).detach();
+        }
+        main.update(cx, |v, cx| v.scoreboards(cx).into_any_element())
+    }
+}
+
 pub struct MainView {
     hub: Arc<Hub>,
     manager: Arc<Manager>,
@@ -51,15 +184,14 @@ pub struct MainView {
     boards: Vec<Entity<ScoreboardView>>,
     current: usize,
     ruleset: Entity<RulesetView>,
-    battle: Entity<BattleView>,
-    comms: Entity<CommsView>,
-    display: Entity<DisplayView>,
     queue: Entity<QueueView>,
-    bracket: Entity<BracketView>,
-    list: Entity<PlayerListView>,
-    info: Entity<InfoView>,
-    /// The widget shown, an index of WIDGETS
-    section: usize,
+    /// The widgets, as tabs that can be dragged beside each other or closed
+    dock: Entity<DockArea>,
+    widgets: Vec<Entity<Widget>>,
+    /// Saves the arrangement a moment after it last changed
+    saving: Option<Task<()>>,
+    /// The name asked for when saving a workspace (None: not asking)
+    naming: Option<Entity<InputState>>,
     /// The tournament and event loaded, and the line above them
     tournament: String,
     entrants: String,
@@ -86,6 +218,11 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Closing the window closes HyperDrive, the widgets' own windows with it
+        window.on_window_should_close(cx, |_, cx| {
+            cx.quit();
+            true
+        });
         let rev = cx.new(|_| Rev);
         // Redraw when the program state changes, a few times a second at most
         let mut changes = hub.ctx.state.subscribe();
@@ -112,11 +249,11 @@ impl MainView {
         let _ = hub.on_open_sets.set(Box::new(move |n| {
             let _ = open.send(n);
         }));
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(n) = opened.recv().await {
-                let shown = this.update(cx, |v, cx| {
+                let shown = this.update_in(cx, |v, window, cx| {
                     if (1..=v.boards.len() as i64).contains(&n) {
-                        v.section = 0;
+                        v.show_widget(0, true, window, cx);
                         v.select_board(n as usize - 1, cx);
                         v.sets = Some(vec![]);
                         v.manager.load_sets(false);
@@ -161,6 +298,54 @@ impl MainView {
         let bracket = cx.new(|cx| BracketView::new(hub.clone(), manager.clone(), &rev, window, cx));
         let list = cx.new(|cx| PlayerListView::new(hub.clone(), rev.clone(), cx));
         let info = cx.new(|cx| InfoView::new(hub.clone(), &rev, window, cx));
+        let me = cx.weak_entity();
+        let boards = cx.new(|_| Boards(me, false));
+        let views: [AnyView; 9] = [
+            boards.into(),
+            ruleset.clone().into(),
+            comms.into(),
+            info.into(),
+            battle.into(),
+            list.into(),
+            bracket.into(),
+            queue.clone().into(),
+            display.into(),
+        ];
+        let dock = cx.new(|cx| DockArea::new("widgets", Some(1), window, cx).with_renderer(DockSkin::new(cx)));
+        let widgets: Vec<Entity<Widget>> = views
+            .into_iter()
+            .enumerate()
+            .map(|(ix, view)| {
+                let widget = cx.new(|cx| Widget {
+                    ix,
+                    view,
+                    focus: cx.focus_handle(),
+                    dock: dock.downgrade(),
+                    window: None,
+                });
+                // A saved arrangement gets the widgets themselves back
+                let restored = widget.clone();
+                register_panel(cx, WIDGETS[ix].0, move |_, _, _| panel_handle(restored.clone()));
+                widget
+            })
+            .collect();
+        let saved = hub.ctx.settings.get(LAYOUT).and_then(|v| serde_json::from_value(v).ok());
+        dock.update(cx, |d, cx| {
+            if !saved.is_some_and(|state| d.load(state, window, cx).is_ok()) {
+                d.set_center(default_layout(&widgets, cx), window, cx);
+            }
+        });
+        cx.subscribe(&dock, |this, dock, e: &DockEvent, cx| {
+            if let DockEvent::LayoutChanged = e {
+                let (dock, settings) = (dock.clone(), this.hub.ctx.settings.clone());
+                this.saving = Some(cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    cx.update(|cx| settings.set(LAYOUT, serde_json::to_value(dock.read(cx).dump(cx)).unwrap_or_default()));
+                }));
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             hub,
             manager,
@@ -171,14 +356,11 @@ impl MainView {
             boards: vec![board],
             current: 0,
             ruleset,
-            battle,
-            comms,
-            display,
             queue,
-            bracket,
-            list,
-            info,
-            section: 0,
+            dock,
+            widgets,
+            saving: None,
+            naming: None,
             tournament: String::new(),
             entrants: "Tournament".into(),
             asking: false,
@@ -390,6 +572,64 @@ impl MainView {
                     }),
             )
             .child(div().w(px(1.)).h(px(26.)).bg(border))
+            .child({
+                let (me, current) = (me.clone(), self.hub.ctx.settings.get_str(WORKSPACE).unwrap_or_default());
+                let saved: Vec<String> = self.workspaces().keys().cloned().collect();
+                Button::new("workspace")
+                    .ghost()
+                    .small()
+                    .child(ui::icon("workspace").size(px(18.)))
+                    .when(saved.contains(&current), |b| b.child(Label::new(current.clone()).text_sm()))
+                    .tooltip("Workspace: save and switch arrangements of the widgets")
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        let item = |label: String, f: fn(&mut Self, &str, &mut Window, &mut Context<Self>), name: &str| {
+                            let (me, name) = (me.clone(), name.to_string());
+                            PopupMenuItem::new(label).on_click(move |_, window, cx| me.update(cx, |v, cx| f(v, &name, window, cx)))
+                        };
+                        let menu = saved.iter().fold(menu, |menu, name| {
+                            menu.item(item(name.clone(), Self::load_workspace, name).checked(*name == current))
+                        });
+                        let menu = if saved.is_empty() { menu } else { menu.separator() };
+                        let menu = menu.item(item(
+                            "Save current arrangement…".into(),
+                            |v, name, window, cx| {
+                                let input = cx.new(|cx| InputState::new(window, cx).placeholder("Workspace name"));
+                                input.update(cx, |s, cx| s.set_value(name.to_string(), window, cx));
+                                v.naming = Some(input);
+                                cx.notify();
+                            },
+                            if saved.contains(&current) { &current } else { "" },
+                        ));
+                        let menu = saved.iter().fold(menu, |menu, name| {
+                            menu.item(item(
+                                format!("Delete workspace “{name}”"),
+                                |v, name, _, cx| v.save_workspace(name, false, cx),
+                                name,
+                            ))
+                        });
+                        menu.item(item("Reset to default arrangement".into(), Self::load_workspace, ""))
+                    })
+            })
+            .child({
+                let me = me.clone();
+                let hidden = (0..WIDGETS.len()).filter(|ix| !self.shown(*ix, cx)).count();
+                Button::new("widgets")
+                    .ghost()
+                    .small()
+                    .child(ui::icon("widgets").size(px(18.)))
+                    .when(hidden > 0, |b| b.child(Label::new(hidden.to_string()).text_sm()))
+                    .tooltip("Widgets: show or hide each one")
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                        WIDGETS.iter().enumerate().fold(menu, |menu, (ix, (name, _))| {
+                            let (me, shown) = (me.clone(), me.read(cx).shown(ix, cx));
+                            menu.item(
+                                PopupMenuItem::new(*name)
+                                    .checked(shown)
+                                    .on_click(move |_, window, cx| me.update(cx, |v, cx| v.show_widget(ix, !shown, window, cx))),
+                            )
+                        })
+                    })
+            })
             .child(
                 Button::new("players")
                     .ghost()
@@ -451,27 +691,101 @@ impl MainView {
             })))
     }
 
-    /// The widgets' tabs, in HyperDrive's order.
-    fn widgets(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let me = cx.entity();
-        TabBar::new("widgets")
-            .underline()
-            .px_2()
-            .selected_index(self.section)
-            .children(WIDGETS.map(|(name, icon)| {
-                let tab = Tab::new().label(name);
-                if icon.is_empty() {
-                    tab
-                } else {
-                    tab.prefix(ui::icon(icon).small().mr_1())
+    fn shown(&self, ix: usize, cx: &App) -> bool {
+        let id = PanelId::from(self.widgets[ix].entity_id());
+        let docked = self
+            .dock
+            .read(cx)
+            .layout(DockPlacement::Center)
+            .is_some_and(|tree| tree.panels().any(|p| p == id));
+        docked || self.widgets[ix].read(cx).window.is_some()
+    }
+
+    /// Shows a widget (bringing it to the front) or hides it.
+    fn show_widget(&mut self, ix: usize, show: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let widget = self.widgets[ix].clone();
+        // Out of its own window first: back among the tabs, or hidden
+        widget.update(cx, |w, cx| w.close_window(cx));
+        self.dock.update(cx, |d, cx| {
+            if show {
+                d.add_panel_view(panel_handle(widget.clone()), DockPlacement::Center, None, window, cx);
+                d.select_panel(PanelId::from(widget.entity_id()), window, cx);
+            } else {
+                d.remove_panel(widget, window, cx);
+            }
+        });
+    }
+
+    /// The saved arrangements of the widgets, by name.
+    fn workspaces(&self) -> serde_json::Map<String, Value> {
+        let saved = self.hub.ctx.settings.get(WORKSPACES);
+        saved.and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    }
+
+    /// Arranges the widgets as a saved workspace has them, or ("") as they start out.
+    fn load_workspace(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.workspaces().get(name).and_then(|v| serde_json::from_value(v.clone()).ok());
+        let widgets = self.widgets.clone();
+        widgets.iter().for_each(|w| w.update(cx, |w, cx| w.close_window(cx)));
+        self.dock.update(cx, |d, cx| match state {
+            Some(state) => drop(d.load(state, window, cx)),
+            None => d.set_center(default_layout(&widgets, cx), window, cx),
+        });
+        self.hub.ctx.settings.set(WORKSPACE, name.into());
+        cx.notify();
+    }
+
+    /// Saves the arrangement in use under a name, or with None removes the one saved under it.
+    fn save_workspace(&mut self, name: &str, save: bool, cx: &mut Context<Self>) {
+        let mut all = self.workspaces();
+        all.remove(name);
+        if save && !name.is_empty() {
+            all.insert(name.into(), serde_json::to_value(self.dock.read(cx).dump(cx)).unwrap_or_default());
+            self.hub.ctx.settings.set(WORKSPACE, name.into());
+        }
+        self.hub.ctx.settings.set(WORKSPACES, all.into());
+        cx.notify();
+    }
+
+    /// Asks for the name to save the arrangement under, under the bar.
+    fn ask_name(&self, input: &Entity<InputState>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let done = |save: bool| {
+            cx.listener(move |v: &mut Self, _: &ClickEvent, _, cx| {
+                if let Some(input) = v.naming.take().filter(|_| save) {
+                    let name = input.read(cx).value().trim().to_string();
+                    v.save_workspace(&name, true, cx);
                 }
-            }))
-            .on_click(move |i, _, cx| {
-                me.update(cx, |v, cx| {
-                    v.section = *i;
-                    cx.notify();
-                })
+                cx.notify();
             })
+        };
+        h_flex()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .bg(cx.theme().popover)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(Label::new("Save workspace").text_sm().font_weight(FontWeight::BOLD))
+            .child(Label::new("Name of this arrangement of the widgets:").text_sm())
+            .child(div().w(px(260.)).child(Input::new(input).small()))
+            .child(Button::new("save-workspace").primary().small().label("Save").on_click(done(true)))
+            .child(Button::new("cancel-workspace").small().label("Cancel").on_click(done(false)))
+    }
+
+    /// The Scoreboard Manager widget: the scoreboards' tabs, the one picked, and its sets.
+    fn scoreboards(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (sets, stations) = (self.sets.clone(), self.stations.clone());
+        v_flex().child(self.tabs(cx)).child(
+            ui::group("", cx)
+                .m_2()
+                .mt_0()
+                .p_3()
+                .gap_3()
+                .child(self.boards[self.current].clone())
+                .child(self.board_footer(cx))
+                .children(sets.map(|s| self.set_list(&s, cx).into_any_element()))
+                .children(stations.map(|s| self.station_list(&s, cx).into_any_element())),
+        )
     }
 
     /// The scoreboards' tabs, and the buttons adding and removing one.
@@ -666,8 +980,6 @@ impl Render for MainView {
             self.boards.push(cx.new(|cx| ScoreboardView::new(hub, n, rev, window, cx)));
         }
         self.current = self.current.min(count.saturating_sub(1));
-        let sets = self.sets.clone();
-        let stations = self.stations.clone();
         let page = |title: &'static str, view: AnyView, cx: &mut Context<Self>| {
             let header = h_flex()
                 .px_3()
@@ -696,35 +1008,19 @@ impl Render for MainView {
             .text_color(cx.theme().foreground)
             .child(self.top_bar(cx))
             .when(self.asking, |c| c.child(self.ask_url(cx)))
+            .children(self.naming.clone().map(|input| self.ask_name(&input, cx)))
             .when(self.page == 1, |c| c.child(page("Settings", self.settings.clone().into(), cx)))
             .when(self.page == 2, |c| {
                 c.child(page("Player database", self.players.clone().into(), cx))
             })
-            .when(self.page == 0, |c| {
-                c.child(self.widgets(cx))
-                    .child(v_flex().id("widget").flex_1().min_h_0().overflow_y_scrollbar().map(|w| {
-                        match self.section {
-                            0 => w.child(self.tabs(cx)).child(
-                                ui::group("", cx)
-                                    .m_2()
-                                    .mt_0()
-                                    .p_3()
-                                    .gap_3()
-                                    .child(self.boards[self.current].clone())
-                                    .child(self.board_footer(cx))
-                                    .children(sets.map(|s| self.set_list(&s, cx).into_any_element()))
-                                    .children(stations.map(|s| self.station_list(&s, cx).into_any_element())),
-                            ),
-                            1 => w.child(self.ruleset.clone()),
-                            2 => w.child(self.comms.clone()),
-                            3 => w.child(self.info.clone()),
-                            4 => w.child(self.battle.clone()),
-                            5 => w.child(self.list.clone()),
-                            6 => w.child(self.bracket.clone()),
-                            7 => w.child(self.queue.clone()),
-                            _ => w.child(self.display.clone()),
-                        }
-                    }))
-            })
+            .when(self.page == 0, |c| c.child(div().flex_1().min_h_0().child(self.dock.clone())))
     }
+}
+
+/// Every widget as a tab, in HyperDrive's order.
+fn default_layout(widgets: &[Entity<Widget>], cx: &App) -> DockLayout {
+    let tabs = DockLayout::tabs();
+    widgets
+        .iter()
+        .fold(tabs, |tabs, widget| tabs.panel_view(panel_handle(widget.clone()), cx))
 }
