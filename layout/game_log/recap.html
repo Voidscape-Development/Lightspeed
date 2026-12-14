@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <script src="../include/globals.js"></script>
+    <link rel="stylesheet" href="../main.css" />
+    <link rel="stylesheet" href="./index.css" />
+  </head>
+  <body>
+    <div class="recap">
+      <div class="header">
+        <div class="tournament_name"></div>
+        <div class="round"></div>
+      </div>
+
+      <div class="teams">
+        <div class="p1 team"><div class="name"></div><div class="score"></div></div>
+        <div class="dash">–</div>
+        <div class="p2 team"><div class="score"></div><div class="name"></div></div>
+      </div>
+
+      <div class="games"></div>
+
+      <div class="records_row">
+        <div class="p1 records"></div>
+        <div class="p2 records"></div>
+      </div>
+    </div>
+    <script>
+      HD.page({ view: "recap" });
+    </script>
+    <script src="./game_log.js"></script>
+  </body>
+</html>

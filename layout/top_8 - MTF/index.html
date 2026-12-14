@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <script src="../include/globals.js"></script>
+    <link rel="stylesheet" href="../main.css" />
+    <link rel="stylesheet" href="./index.css" />
+    <link rel="stylesheet" href="./mtf.css" />
+  </head>
+  <body class="mtf">
+    <div class="mtf_header mtf_panel">
+      <div class="header_left">
+        <div class="tournament_name"></div>
+        <div class="phase_name">Top 8</div>
+      </div>
+      <div class="header_right">
+        <div class="event_date"></div>
+        <div class="entrants"></div>
+      </div>
+    </div>
+    <div class="container_outer">
+      <div class="top1_container"></div>
+      <div class="top8_rows">
+        <div class="top4_container"></div>
+        <div class="top8_container"></div>
+      </div>
+    </div>
+    <script src="../include/top8.js"></script>
+    <script>HD.layout(HD.layouts.top8([1, 2, 3, 4, 5, 5, 7, 7, 17, 17, 17, 17, 21, 21, 21, 21]));</script>
+  </body>
+</html>

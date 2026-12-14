@@ -1,0 +1,59 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <script src="../include/globals.js"></script>
+    <link rel="stylesheet" href="../main.css" />
+    <link rel="stylesheet" href="./index.css" />
+    <link rel="stylesheet" href="./mtf.css" />
+  </head>
+  <body class="mtf">
+    <script>if (window.parent !== window) { document.addEventListener('DOMContentLoaded', () => { document.querySelector('.mtf_footer').style.display = 'none'; }); }</script>
+
+    <div class="mtf_panel mtf_center fade_down">
+      <div class="phase_name"></div>
+      <div class="match"></div>
+    </div>
+
+    <div class="mtf_footer fade_up">
+      <div class="tournament_name"></div>
+    </div>
+
+    <div class="anim_container_outer">
+      <div class="anim_container_inner">
+
+        <div class="p1 mtf_panel mtf_bar fade_right">
+          <div class="character_container"></div>
+          <div class="sponsor_icon"></div>
+          <div class="name"></div>
+          <div class="score"></div>
+        </div>
+        <div class="p1 chips">
+          <div class="seed chip fade_right_stagger"></div>
+          <div class="twitter chip fade_right_stagger"></div>
+          <div class="pronoun chip fade_right_stagger"></div>
+          <div class="flagstate chip fade_right_stagger"></div>
+          <div class="flagcountry chip fade_right_stagger"></div>
+        </div>
+
+        <div class="p2 mtf_panel mtf_bar fade_left">
+          <div class="character_container"></div>
+          <div class="sponsor_icon"></div>
+          <div class="name"></div>
+          <div class="score"></div>
+        </div>
+        <div class="p2 chips">
+          <div class="seed chip fade_right_stagger2"></div>
+          <div class="twitter chip fade_right_stagger2"></div>
+          <div class="pronoun chip fade_right_stagger2"></div>
+          <div class="flagstate chip fade_right_stagger2"></div>
+          <div class="flagcountry chip fade_right_stagger2"></div>
+        </div>
+
+      </div>
+    </div>
+
+    <script src="../include/scoreboard.js"></script>
+    <script src="index.js"></script>
+  </body>
+</html>

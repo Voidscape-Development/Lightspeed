@@ -1,0 +1,8 @@
+{
+  "assets": {
+    "default": { "custom_center": [0.5, 0.3] },
+    "sf6": { "asset_key": "versus_screen" },
+    "mtfs": { "asset_key": ["full_small", "full"] }
+  },
+  "force_variant_last": false
+}

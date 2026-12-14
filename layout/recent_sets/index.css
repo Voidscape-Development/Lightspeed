@@ -1,0 +1,212 @@
+body {
+  font-family: var(--font);
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  overflow: hidden;
+  margin: 0;
+  background-size: cover;
+}
+
+.container {
+  position: absolute;
+  color: var(--text-color);
+  display: flex;
+  box-sizing: border-box;
+  border-radius: var(--border-radius);
+  background: var(--bg-fill, var(--bg-color));
+  align-items: center;
+  padding: 20px 40px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.recent_sets {
+  position: absolute;
+  width: 100%;
+  height: 600px;
+  color: var(--text-color);
+  font-size: 50px;
+  place-content: flex-start;
+  padding-left: 20px;
+  padding-right: 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+.recent_sets_content {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recent_sets .text {
+  flex-direction: column;
+  max-width: 100%;
+  width: 100%;
+  gap: 8px;
+}
+
+.recent_sets_title {
+  text-align: center;
+  flex-grow: 0;
+  width: 100%;
+  font-size: 36px;
+  margin-bottom: 20px;
+}
+
+.set_container {
+  width: 100%;
+  display: flex;
+  flex-direction: row;
+  position: relative;
+  color: var(--text-color);
+  padding-left: 16px;
+  padding-right: 16px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  border-radius: var(--border-radius);
+  box-sizing: border-box;
+  gap: 16px;
+  font-size: 32px;
+  white-space: nowrap;
+  overflow: hidden;
+  align-items: center;
+  background: color-mix(in srgb, var(--text-color) 8%, transparent 92%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.set_info {
+  overflow: hidden;
+  text-align: center;
+  flex-grow: 1;
+  font-size: 22px;
+  color: var(--text-color);
+}
+
+.set_date {
+  opacity: 0.6;
+}
+
+.set_title {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-size: 28px;
+  padding-left: 20px;
+  padding-right: 20px;
+  color: var(--text-color);
+  opacity: 1;
+}
+
+.wifi_icon {
+  -webkit-mask-image: url(./wifi.svg);
+  background-color: var(--text-color);
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  vertical-align: middle;
+  width: 24px;
+  height: 24px;
+  margin-right: 6px;
+  display: inline-block;
+}
+
+.p1_char,
+.p2_char {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 35%;
+  z-index: 0;
+  overflow: hidden;
+  flex-direction: column;
+}
+
+.p1_char {
+  left: 0;
+}
+
+.p2_char {
+  right: 0;
+}
+
+.p1_char .hd_character > div:first-child {
+  mask-image: linear-gradient(to right, black 20%, transparent 100%);
+  opacity: 0.8;
+}
+
+.p2_char .hd_character > div:first-child {
+  mask-image: linear-gradient(to left, black 20%, transparent 100%);
+  opacity: 0.8;
+}
+
+.set_winner,
+.set_loser,
+.set_info {
+  position: relative;
+  z-index: 1;
+}
+
+.set_winner {
+  font-size: 34px;
+  width: 64px;
+  height: 64px;
+  text-align: center;
+  line-height: 64px;
+  border-radius: calc(var(--border-radius) / 2);
+  background: color-mix(in srgb, var(--p1-score-bg-color) 40%, var(--bg-color) 60%);
+  color: var(--text-color);
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.set_loser {
+  font-size: 34px;
+  width: 64px;
+  height: 64px;
+  text-align: center;
+  line-height: 64px;
+  border-radius: calc(var(--border-radius) / 2);
+  background: color-mix(in srgb, var(--p2-score-bg-color) 40%, var(--bg-color) 60%);
+  color: var(--text-color);
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.lds-ring {
+  display: inline-block;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  justify-content: center;
+}
+.lds-ring div {
+  box-sizing: border-box;
+  display: block;
+  position: absolute;
+  top: 30%;
+  width: 256px;
+  height: 256px;
+  margin: 12px;
+  border: 48px solid var(--text-color);
+  border-radius: 50%;
+  animation: lds-ring 1.2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+  border-color: var(--text-color) transparent transparent transparent;
+}
+.lds-ring div:nth-child(1) {
+  animation-delay: -0.45s;
+}
+.lds-ring div:nth-child(2) {
+  animation-delay: -0.3s;
+}
+.lds-ring div:nth-child(3) {
+  animation-delay: -0.15s;
+}
+@keyframes lds-ring {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}

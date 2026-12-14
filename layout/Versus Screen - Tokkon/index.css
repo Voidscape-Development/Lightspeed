@@ -1,0 +1,221 @@
+/* Versus Screen - Tokkon. Each side's .p2 mirrors .p1. */
+body {
+  --d: 620px;          /* diamond diagonal */
+  --cy: 470px;         /* diamond center */
+  --pop: 230px;        /* room for the character above the diamond */
+  --cx: 470px;         /* diamond center from its side's edge */
+  margin: 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  font-family: var(--font);
+  font-weight: bold;
+  letter-spacing: 1px;
+  color: var(--text-color);
+  text-transform: uppercase;
+}
+
+/* ── Stage ── */
+.stage, .stage .text div { position: absolute; inset: 0; z-index: -999; }
+.stage .text div { background: center / cover no-repeat; filter: blur(5px) brightness(0.8); }
+.no_stage .stage { display: none; }
+
+/* ── Player info, under each diamond ── */
+.info {
+  position: absolute;
+  top: calc(var(--cy) + var(--d) / 2 + 24px);
+  width: 860px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.p1.info { left: calc(var(--cx) - 430px); }
+.p2.info { right: calc(var(--cx) - 430px); }
+
+.name {
+  font-size: 64px;
+  line-height: 1.1;
+  max-width: 100%;
+  -webkit-text-stroke: 2px var(--bg-color);
+  paint-order: stroke fill;
+  text-shadow: 0 4px 0 var(--bg-color);
+}
+.name .text > span { display: flex; align-items: center; }
+.sponsor { margin-right: 14px; color: var(--c); }
+
+.losers_badge { font-size: 22px; height: 36px; line-height: 36px; padding: 0 12px; color: var(--bg-color); background: var(--c); opacity: 0; }
+
+/* Info chips */
+.meta { display: flex; gap: 8px; max-width: 100%; justify-content: center; }
+.info_grid { overflow: hidden; }
+.info_grid .text, .controller .text { display: flex; gap: 8px; }
+.info_grid .text > div, .controller .text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  font-size: 22px;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--c) 35%, var(--bg-color));
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+}
+.p2 .info_grid .text > div, .p2 .controller .text { clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 100%, 10px 100%); }
+.info_grid .text > .flagcountry, .info_grid .text > .flagstate { padding-left: 10px; }
+.flag { width: 46px; height: 28px; object-fit: cover; }
+.controller.text_empty, .info_grid.text_empty { display: none; }
+.twitter_logo, .seed_logo, .pronoun_logo {
+  width: 22px;
+  height: 22px;
+  background: var(--text-color);
+  -webkit-mask: center / contain no-repeat;
+}
+.twitter_logo { -webkit-mask-image: url(../icons/twitter.svg); }
+.seed_logo { -webkit-mask-image: url(../icons/seed_leaf.svg); }
+.pronoun_logo { -webkit-mask-image: url(../icons/user.svg); }
+
+/* ── Top: tournament and match; center: VS and scores ── */
+.top, .center {
+  position: absolute;
+  top: 40px;
+  left: 50%;
+  translate: -50% 0;
+  width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  text-align: center;
+}
+.center { top: 0; bottom: 0; justify-content: center; }
+.group { display: flex; flex-direction: column; align-items: center; }
+.row { display: flex; gap: 20px; }
+.top .logo { width: 72px; height: 72px; margin-bottom: 8px; background: url(../logo.png) center / contain no-repeat; }
+.tournament { font-size: 36px; max-width: 100%; }
+.event, .phase, .best_of { font-size: 26px; opacity: 0.75; max-width: 100%; }
+.match { font-size: 44px; max-width: 100%; }
+.vs, .score {
+  font-style: italic;
+  line-height: 1;
+  -webkit-text-stroke: 4px var(--bg-color);
+  paint-order: stroke fill;
+  text-shadow: 0 6px 0 var(--bg-color);
+}
+.vs { font-size: 160px; }
+.scores { display: flex; align-items: flex-start; gap: 28px; margin-top: 8px; }
+.side_score { display: flex; flex-direction: column; align-items: center; gap: 14px; width: 150px; }
+.score { font-size: 120px; color: var(--c); }
+.dash { width: 36px; height: 10px; margin-top: 56px; background: var(--text-color); box-shadow: 0 0 0 3px var(--bg-color); }
+
+.pips .text { display: flex; gap: 14px; }
+.pip {
+  width: 20px;
+  height: 20px;
+  rotate: 45deg;
+  border: 3px solid var(--text-color);
+  background: var(--bg-color);
+  box-shadow: 0 0 0 2px var(--bg-color);
+}
+.pip.lit { background: var(--c); }
+
+/* ── Diamonds ── */
+.plane { position: absolute; inset: 0; perspective: 900px; }
+.plane > div { position: absolute; inset: 0; transform-style: preserve-3d; }
+.r3d .p1_plane > div { transform-origin: left; transform: rotateY(12deg); }
+.r3d .p2_plane > div { transform-origin: right; transform: rotateY(-12deg); }
+
+.cells {
+  position: absolute;
+  top: calc(var(--cy) - var(--d) / 2 - var(--pop));
+  left: calc(var(--cx) - var(--d) / 2);
+  width: var(--d);
+  height: calc(var(--d) + var(--pop));
+}
+/* P2 mirrors P1, characters facing inward */
+.p2.cells { left: auto; right: calc(var(--cx) - var(--d) / 2); transform: scaleX(-1); }
+
+/* A diamond of four diamonds, the first character on top; one character
+   takes the whole diamond. --x/--y: center, --s: diagonal, --p: pop-out. */
+.cell {
+  --p: 0px;
+  position: absolute;
+  left: calc(var(--x) - var(--s) / 2);
+  top: calc(var(--y) - var(--s) / 2);
+  width: var(--s);
+  height: var(--s);
+}
+.k0 { --x: calc(var(--d) / 2); --y: calc(var(--pop) + var(--d) / 4); --s: calc(var(--d) / 2); --p: 110px; }
+.k1 { --x: calc(var(--d) * 0.75); --y: calc(var(--pop) + var(--d) / 2); --s: calc(var(--d) / 2); }
+.k2 { --x: calc(var(--d) / 4); --y: calc(var(--pop) + var(--d) / 2); --s: calc(var(--d) / 2); }
+.k3 { --x: calc(var(--d) / 2); --y: calc(var(--pop) + var(--d) * 0.75); --s: calc(var(--d) / 2); }
+.solo .k0 { --y: calc(var(--pop) + var(--d) / 2); --s: var(--d); --p: var(--pop); }
+.solo .cell:not(.k0) { display: none; }
+
+.bg {
+  position: absolute;
+  inset: 14.64%;
+  rotate: 45deg;
+  border: 6px solid var(--text-color);
+  box-shadow: 0 0 0 6px var(--bg-color), 16px 16px 0 6px rgb(0 0 0 / 0.45);
+  background: radial-gradient(rgb(255 255 255 / 0.18) 2px, transparent 2.5px) 0 0 / 16px 16px,
+    radial-gradient(circle at 30% 30%, color-mix(in srgb, var(--c) 55%, #fff), var(--c) 45%, color-mix(in srgb, var(--c) 40%, #000));
+}
+.p1 { --c: var(--p1-score-bg-color); }
+.p2 { --c: var(--p2-score-bg-color); }
+.k1 .bg, .k2 .bg, .k3 .bg { --c: color-mix(in srgb, var(--p1-score-bg-color) 70%, #000); }
+.p2 .k1 .bg, .p2 .k2 .bg, .p2 .k3 .bg { --c: color-mix(in srgb, var(--p2-score-bg-color) 70%, #000); }
+
+/* Characters: clipped to their diamond; above its middle, the top one is
+   free and ends at its own outline */
+.art {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  filter: drop-shadow(0 0 4px var(--bg-color));
+}
+/* As wide as tall, so the whole image is inside it (and the fade) at the
+   same zoom; --l/--r: the diamond's side points */
+.k0 .art {
+  --m: calc(100% - var(--s) / 2);
+  --l: calc(var(--p) / 2);
+  --r: calc(100% - var(--p) / 2);
+  inset: calc(-1 * var(--p)) calc(-1 * var(--p) / 2) 0;
+  clip-path: polygon(calc(var(--l) - var(--s)) calc(var(--m) - var(--s)), var(--l) var(--m), 50% 100%, var(--r) var(--m),
+    calc(var(--r) + var(--s)) calc(var(--m) - var(--s)), calc(var(--r) + var(--s)) -100%, calc(var(--l) - var(--s)) -100%);
+  /* Fades art with a background baked in, rather than ending it on a box */
+  mask: radial-gradient(ellipse 42% 70% at 50% 63.5%, #000 80%, transparent);
+}
+.art > .hd_character, .player_avatar { position: absolute; inset: 0; }
+.art > .hd_character { scale: 0.85; transform-origin: 50% 75%; }
+/* Art cut off in its file fades out at its sides and top instead of ending on a line */
+.k0 .hd-img {
+  mask: linear-gradient(90deg, transparent 4%, #000 22%, #000 78%, transparent 96%), linear-gradient(transparent, #000 10%);
+  mask-composite: intersect;
+}
+.cells:not(.solo) .k0 .art > .hd_character { scale: 1; }
+.player_avatar { inset: auto 20% 15% 20%; aspect-ratio: 1; display: flex; }
+.p2 .player_avatar { transform: scaleX(-1); }
+.player_avatar img { width: 100%; height: 100%; object-fit: cover; }
+
+.badge { position: absolute; top: calc(var(--cy) + var(--d) / 4 - 50px); width: 130px; height: 100px; }
+.p1.badge { left: calc(var(--cx) + var(--d) / 4 + 20px); }
+.p2.badge { right: calc(var(--cx) + var(--d) / 4 + 20px); }
+.sponsor_logo, .sponsor_logo .text, .sponsor_logo img { width: 100%; height: 100%; object-fit: contain; }
+
+/* Character name tag on the diamond's bottom point */
+.tag {
+  position: absolute;
+  top: calc(var(--cy) + var(--d) / 2 - 56px);
+  width: var(--d);
+  display: flex;
+  justify-content: center;
+}
+.p1.tag { left: calc(var(--cx) - var(--d) / 2); }
+.p2.tag { right: calc(var(--cx) - var(--d) / 2); }
+.character_name .text { padding: 2px 28px; font-size: 30px; background: var(--bg-color); clip-path: polygon(14px 0, 100% 0, calc(100% - 14px) 100%, 0 100%); }
+.character_name.text_empty { display: none; }
+.variant_icon { padding: 0 6px; }
+.variant_name { font-size: 22px; }
+.variant_intercal { width: 6px; }

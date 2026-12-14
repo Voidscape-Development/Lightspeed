@@ -1,0 +1,215 @@
+/* The breakdown under recent_sets_framed's frame, header and set row */
+.breakdown {
+  flex-grow: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.middle {
+  flex-grow: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1fr;
+  gap: 40px;
+  padding: 0 16px;
+}
+
+.section_title {
+  font-size: 24px;
+  letter-spacing: 3px;
+  opacity: 0.85;
+}
+
+.usage {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: hidden;
+}
+
+.usage_2 {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.use {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 32px;
+  line-height: 1.15;
+}
+
+.usage_2 .use {
+  flex-direction: row-reverse;
+}
+
+.use .set_subtext {
+  font-size: 24px;
+}
+
+.icon {
+  flex-shrink: 0;
+  width: 60px;
+  height: 60px;
+  overflow: hidden;
+}
+
+.stats {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.stat {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 20px;
+  font-size: 34px;
+  line-height: 1.1;
+}
+
+.stat > :first-child {
+  text-align: right;
+}
+
+.stat .label {
+  min-width: 240px;
+  text-align: center;
+  font-size: 24px;
+  letter-spacing: 2px;
+  opacity: 0.85;
+}
+
+.lead {
+  color: var(--rs-accent-light);
+}
+
+.form i {
+  font-style: normal;
+  opacity: 0.45;
+}
+
+.form i + i {
+  margin-left: 16px;
+}
+
+.form i.lead {
+  opacity: 1;
+}
+
+.stages {
+  text-align: center;
+}
+
+.stage_list {
+  display: flex;
+  justify-content: center;
+  gap: 16px;
+  margin-top: 8px;
+}
+
+.stage_chip {
+  min-width: 200px;
+  padding: 6px 24px;
+  border-radius: calc(var(--border-radius) * 1.2);
+  /* The stage's icon, darkened under the text */
+  background:
+    linear-gradient(rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.8)),
+    var(--icon, none) center / cover,
+    color-mix(in srgb, var(--rs-accent) 14%, transparent);
+  border: 3px solid color-mix(in srgb, var(--rs-accent) 40%, transparent);
+}
+
+.stage_name {
+  font-size: 24px;
+  white-space: nowrap;
+}
+
+.stage_record {
+  font-size: 34px;
+}
+
+/* The characters on the scoreboard, big and faded behind each player, the
+   section header taking over from the header's line */
+.frame {
+  overflow: hidden;
+}
+
+.hero {
+  position: absolute;
+  top: 0;
+  width: 50%;
+  height: 300px;
+  opacity: 0.5;
+  --fade-down: linear-gradient(to bottom, #000 55%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+.hero_1 {
+  left: 0;
+  mask-image: linear-gradient(to right, #000 25%, transparent 90%), var(--fade-down);
+}
+
+.hero_2 {
+  right: 0;
+  mask-image: linear-gradient(to left, #000 25%, transparent 90%), var(--fade-down);
+}
+
+.title,
+.players,
+.breakdown {
+  position: relative;
+  z-index: 1;
+}
+
+.players {
+  border-bottom: none;
+  padding-top: 24px;
+}
+
+.players > div {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  /* Long names are cut in .who, so the score box's shadow isn't */
+  overflow: visible;
+}
+
+.who {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.player_2 {
+  flex-direction: row-reverse;
+}
+
+.players .score.hidden {
+  display: none;
+}
+
+.section_header {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  font-size: 30px;
+  letter-spacing: 4px;
+}
+
+.section_header::before,
+.section_header::after {
+  content: "";
+  flex: 1;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, var(--rs-accent-light));
+}
+
+.section_header::after {
+  background: linear-gradient(90deg, var(--rs-accent-light), transparent);
+}

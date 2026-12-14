@@ -1,0 +1,465 @@
+/* The bracket drawn once at full size in .world, which is moved and scaled
+   (by index.js) to show the sets in focus. Sizes are in world pixels. */
+:root {
+  --player-height: 40;
+  --name-size: 24;
+  --score-size: 28;
+  --flag-height: 26;
+  --title-size: 100px;
+  --lines: black;
+  --focus-color: var(--bracket-focus-color, var(--accent-color, #ffb800));
+  --focus-dim: var(--bracket-focus-dim, 30%);
+  /* Under the sets, round names and lines. Each has its own, not one filter
+     on the whole bracket, which is drawn over all of it at once. */
+  --bf-shadow: 0 2px 2px rgba(0, 0, 0, 0.12), 0 3px 1px rgba(0, 0, 0, 0.14), 0 1px 5px rgba(0, 0, 0, 0.12);
+}
+
+body {
+  font-family: var(--font);
+  font-weight: bold;
+  overflow: hidden;
+  margin: 0;
+  width: 100vw;
+  height: 100vh;
+  letter-spacing: 1px;
+}
+
+.container {
+  color: var(--text-color);
+  overflow: hidden;
+  display: flex;
+  box-sizing: border-box;
+  border-radius: calc(var(--border-radius) / 2);
+  background-color: var(--bg-color);
+  align-items: center;
+  justify-content: center;
+  place-content: center;
+}
+
+/* Title bar */
+.title {
+  width: 100%;
+  height: var(--title-size);
+  padding: 16px 24px;
+  box-sizing: border-box;
+  font-size: 20px;
+}
+
+.title .container {
+  width: 100%;
+  height: 100%;
+}
+
+.title .col {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0 16px;
+}
+
+.tournament_name {
+  font-size: 24px;
+}
+
+.tournament_name .text,
+.event_name .text {
+  justify-content: left;
+}
+
+.bracket_name .text,
+.pool_name .text {
+  justify-content: right;
+}
+
+.logo {
+  width: 120px;
+  height: 120px;
+  background-image: url("../logo.png");
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
+  border-radius: var(--border-radius);
+  margin-left: 16px;
+}
+
+/* The camera */
+.viewport {
+  position: absolute;
+  top: var(--title-size);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  overflow: hidden;
+}
+
+body.no_title .viewport {
+  top: 0;
+}
+
+.world {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+/* The layers of the bracket (see index.js), each drawn once, then moved,
+   scaled and faded as a picture: the camera moves .bf_layer, and the
+   layer's content is drawn at .bf_detail's scale */
+.bf_layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+}
+
+.bf_detail {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+.bf_lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+}
+
+.bf_lines path {
+  fill: none;
+  stroke: var(--bracket-line-color, var(--lines));
+  stroke-width: 5;
+}
+
+/* A line's shadow: a wider, faint copy under it, a little lower */
+.bf_lines path.shadow {
+  stroke: rgba(0, 0, 0, 0.15);
+  stroke-width: 9;
+  transform: translateY(2px);
+}
+
+.bf_sets,
+.bf_rings {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+
+/* Rounds */
+.bf_round_name {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  font-size: 26px;
+  box-sizing: border-box;
+  padding: 2px 12px;
+  color: var(--text-color);
+  border-radius: calc(var(--border-radius) / 2);
+  background-color: var(--bg-color);
+  box-shadow: var(--bf-shadow);
+}
+
+.bf_round_name .text {
+  justify-content: center;
+}
+
+body.hd-bracket-hide-round-names .bf_round_name {
+  display: none !important;
+}
+
+.byes {
+  position: absolute;
+  font-size: 20px;
+  height: 1.5em;
+  text-shadow: var(--bf-shadow);
+}
+
+/* Where the players going on go, after their arrows out of the phase */
+.progression_label {
+  position: absolute;
+  font-size: 20px;
+  white-space: nowrap;
+  transform: translateY(-50%);
+  padding: 2px 12px;
+  color: var(--text-color);
+  border-radius: calc(var(--border-radius) / 2);
+  background-color: var(--bg-color);
+  box-shadow: var(--bf-shadow);
+}
+
+.byes.text_empty {
+  display: none;
+}
+
+/* Sets */
+.slot {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background-color: var(--bg-color);
+  border-radius: calc(var(--border-radius) / 2);
+  overflow: hidden;
+  box-shadow: var(--bf-shadow);
+}
+
+.player.container {
+  position: relative;
+  /* Its own stacking context, so the characters (z-index -999) stay above
+     the set's background instead of only while the row is dimmed (the
+     filter made one) */
+  isolation: isolate;
+  width: 100%;
+  height: calc(var(--player-height) * 1px);
+  transition: filter 0.4s linear;
+}
+
+.name_twitter {
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  justify-content: center;
+  padding-left: 10px;
+  padding-right: 10px;
+  box-sizing: border-box;
+  align-items: flex-start;
+}
+
+.name_twitter .name {
+  font-size: calc(var(--name-size) * 1px);
+  max-width: 100%;
+}
+
+.icon {
+  flex-shrink: 0;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  overflow: hidden;
+  background-color: #3f3f46;
+  height: calc(var(--player-height) * 1px);
+}
+
+.avatar:not(.text_empty),
+.online_avatar:not(.text_empty) {
+  object-fit: cover;
+  width: calc(var(--player-height) * 1px);
+  height: calc(var(--player-height) * 1px);
+}
+
+.icon.text_empty {
+  display: none;
+}
+
+.flags {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 3px;
+  height: 100%;
+  flex-shrink: 0;
+  margin-left: 4px;
+  margin-right: 4px;
+}
+
+.flag {
+  display: inline-block;
+  object-fit: cover;
+  width: calc(var(--flag-height) * 1px);
+  height: calc(var(--flag-height) * 0.7px);
+  border-radius: 3px;
+}
+
+.sponsor_icon {
+  display: inline-block;
+  object-fit: contain;
+  width: calc(var(--flag-height) * 1px);
+  height: calc(var(--flag-height) * 1px);
+  border-radius: var(--border-radius);
+}
+
+.sponsor_icon:not(.text_empty) {
+  background: var(--bracket-sponsor-bg, transparent);
+}
+
+.character_container {
+  display: flex;
+  overflow: hidden;
+  height: 100%;
+  width: 55%;
+  flex-shrink: 0;
+  position: absolute;
+  right: 0;
+  z-index: -999;
+  -webkit-mask-image: -webkit-linear-gradient(right, #ffffff 0%, #ffffff 70%, #ffffff00 100%);
+}
+
+.hd_character_img {
+  opacity: 0.5;
+}
+
+.score {
+  width: 52px;
+  height: 100%;
+  font-size: calc(var(--score-size) * 1px);
+  flex-grow: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--p1-score-color);
+  background: var(--bracket-score-bg, var(--p1-score-bg-color));
+  text-align: center;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  box-sizing: border-box;
+}
+
+.player.won .score {
+  background: var(--bracket-winner-color, var(--bracket-score-bg, var(--p1-score-bg-color)));
+  color: var(--on-bracket-winner-color, var(--p1-score-color));
+}
+
+.sponsor {
+  color: var(--accent-color);
+}
+
+.seed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: calc(var(--player-height) * 0.9px);
+  height: 100%;
+  font-size: calc(var(--name-size) * 0.75px);
+  opacity: 0.7;
+}
+
+.seed.text_empty {
+  display: none;
+}
+
+.pending_source {
+  font-style: italic;
+  font-weight: normal;
+  opacity: 0.6;
+}
+
+.set_identifier {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  z-index: 1;
+  color: var(--p1-score-color);
+  background: var(--bracket-score-bg, var(--p1-score-bg-color));
+}
+
+body.hd-bracket-show-identifier .slot .player {
+  padding-left: 24px;
+}
+
+/* Pool standings, beside the rounds */
+.bf_standings {
+  position: absolute;
+  font-size: 34px;
+  color: var(--text-color);
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.12)) drop-shadow(0 3px 1px rgba(0, 0, 0, 0.14))
+    drop-shadow(0 1px 5px rgba(0, 0, 0, 0.12));
+}
+
+.bf_standings .standings_table {
+  /* Tables don't inherit the font size in quirks mode */
+  font-size: inherit;
+}
+
+.bf_standings:empty {
+  display: none;
+}
+
+/* Focus: sets out of it dimmed, the ones in it outlined. The sets, round
+   names and lines out of focus are in the base layer, with the byes and the
+   pool standings (see index.js). */
+body.has_focus .bf_layer.bf_base {
+  opacity: var(--focus-dim);
+}
+
+/* The outlines, in layers over the bracket: a ring around each set in
+   focus, a colored copy of each line, a bar under each round name. The
+   layers of those going and coming are only shown fading (by index.js). */
+.bf_glow_out,
+.bf_glow_in {
+  opacity: 0;
+}
+
+.bf_ring,
+.bf_bar {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: calc(var(--border-radius) / 2);
+}
+
+.bf_ring {
+  box-shadow: 0 0 0 4px var(--focus-color), 0 0 28px 4px var(--focus-color);
+}
+
+.bf_bar {
+  box-shadow: inset 0 -4px 0 var(--focus-color);
+}
+
+/* A round name pinned above what's in focus (see pinHeaders) */
+body:not(.no_focus_glow) .bf_pin {
+  box-shadow: inset 0 -4px 0 var(--focus-color), var(--bf-shadow);
+}
+
+body.hd-bracket-hide-round-names .bf_bar {
+  display: none;
+}
+
+/* A little wider than the line under it, which would show at its edges */
+.bf_glow .bf_lines path {
+  stroke: var(--focus-color);
+  stroke-width: 6;
+}
+
+/* The player whose run is in focus */
+.player.focus_player .name_twitter {
+  box-shadow: inset 6px 0 0 var(--focus-color);
+}
+
+/* What's in focus, under the bracket */
+.focus_label {
+  position: absolute;
+  left: 50%;
+  bottom: 32px;
+  transform: translateX(-50%);
+  font-size: 30px;
+  pointer-events: none;
+}
+
+.focus_label .container {
+  padding: 8px 28px;
+  border-bottom: 4px solid var(--focus-color);
+  min-width: 200px;
+}
+
+.focus_label .label {
+  white-space: nowrap;
+}
+
+/* Faded in and out by index.js, once its text is there */
+.focus_label {
+  visibility: hidden;
+  opacity: 0;
+}
+
+body.hd-bracket-hide-focus-label .focus_label {
+  visibility: hidden !important;
+}
