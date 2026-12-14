@@ -3,10 +3,13 @@
 use crate::scoreboard::Rev;
 use crate::ui::{self, Picker};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::select::Select;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightspeed_logic::hub::Hub;
 use lightspeed_logic::strike::Ruleset;
@@ -18,9 +21,14 @@ pub struct RulesetView {
     hub: Arc<Hub>,
     /// The scoreboard whose stage strike is shown
     pub n: i64,
+    /// The scoreboard whose ruleset is edited: 0 for the one all scoreboards share
+    target: i64,
     name: Entity<InputState>,
     saved: Picker,
     game: String,
+    search: Entity<InputState>,
+    /// Whether only the ruleset's stages are listed
+    in_ruleset: bool,
 }
 
 fn file() -> PathBuf {
@@ -37,60 +45,89 @@ fn saved_rulesets() -> Vec<Value> {
 impl RulesetView {
     pub fn new(hub: Arc<Hub>, rev: &Entity<Rev>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(rev, |_, _, cx| cx.notify()).detach();
-        let name = ui::text("Ruleset Name", window, cx, |this: &mut Self, v, _, _| this.change(|r| r.name = v));
-        let saved = ui::picker(vec![], window, cx, |this: &mut Self, name, _, _| {
-            let game = this.hub.ctx.game_codename().unwrap_or_default();
-            let stages = this.hub.stages();
-            if let Some(r) = saved_rulesets()
-                .iter()
-                .find(|r| r["name"] == name.as_ref() && r["videogame"] == game.as_str())
-            {
-                this.hub.set_ruleset(Ruleset::from_json(r, &stages));
-            }
+        let name = ui::text("Ruleset Name", window, cx, |this: &mut Self, v, _, _| {
+            this.hub.edit_ruleset(this.target, |r| r.name = v)
         });
+        let saved = ui::picker(vec![], window, cx, |this: &mut Self, name, _, _| this.load(&name));
+        let search = ui::text("Search stages", window, cx, |_: &mut Self, _, _, cx| cx.notify());
         Self {
             hub,
             n: 1,
+            target: 0,
             name,
             saved,
             game: String::new(),
+            search,
+            in_ruleset: false,
         }
     }
 
-    fn change(&self, f: impl FnOnce(&mut Ruleset)) {
-        let mut r = self.hub.ruleset.lock().clone();
-        f(&mut r);
-        self.hub.set_ruleset(r);
+    /// The saved ruleset of the game with this name.
+    fn find(&self, name: &str) -> Option<Ruleset> {
+        let game = self.hub.ctx.game_codename().unwrap_or_default();
+        let found = saved_rulesets()
+            .into_iter()
+            .find(|r| r["name"] == name && r["videogame"] == game.as_str());
+        found.map(|r| Ruleset::from_json(&r, &self.hub.stages()))
     }
 
-    fn save(&self) {
-        let mut r = self.hub.ruleset.lock().clone();
+    /// Replaces the ruleset edited with a saved one, or an empty one if there's none by that name.
+    fn load(&self, name: &str) {
+        let ruleset = self.find(name).unwrap_or_default();
+        self.hub.edit_ruleset(self.target, |r| *r = ruleset);
+    }
+
+    /// Saves the ruleset edited under its name, or with `delete` removes the saved one.
+    fn save(&mut self, delete: bool) {
+        let mut r = self.hub.ruleset_for(self.target);
         r.videogame = self.hub.ctx.game_codename().unwrap_or_default();
         if r.name.is_empty() || r.videogame.is_empty() {
             return;
         }
         let mut all = saved_rulesets();
         all.retain(|s| !(s["name"] == r.name.as_str() && s["videogame"] == r.videogame.as_str()));
-        all.push(r.to_json(&self.hub.stages(), true));
+        if !delete {
+            all.push(r.to_json(&self.hub.stages(), true));
+        }
         if let Ok(bytes) = serde_json::to_vec_pretty(&all) {
             let _ = lightspeed_core::json::atomic_write(&file(), &bytes);
         }
+        // The list of saved rulesets is read again
+        self.game.clear();
     }
 }
 
 impl Render for RulesetView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ruleset = self.hub.ruleset.lock().clone();
+        let boards: Vec<(String, bool)> = {
+            let boards = self.hub.boards.lock();
+            boards.iter().enumerate().map(|(i, b)| (b.label(i + 1), b.own_ruleset)).collect()
+        };
+        self.target = self.target.min(boards.len() as i64);
+        let target = self.target;
+        let own = target > 0 && boards[target as usize - 1].1;
+        let ruleset = self.hub.ruleset_for(target);
         let game = self.hub.ctx.game_codename().unwrap_or_default();
         if game != self.game {
             self.game = game.clone();
-            let names = saved_rulesets()
+            let names: Vec<SharedString> = saved_rulesets()
                 .iter()
                 .filter(|r| r["videogame"] == game.as_str())
                 .filter_map(|r| r["name"].as_str().map(SharedString::from))
                 .collect();
+            // A ruleset just saved is the one selected: reverting goes back to it
+            let picked = names.iter().find(|n| n.as_ref() == ruleset.name).cloned();
             ui::set_items(&self.saved, names, window, cx);
+            if let Some(name) = picked {
+                ui::sync_pick(&self.saved, &name, window, cx);
+            }
         }
+        // What Revert goes back to: the saved ruleset selected, or an empty one
+        let selected = self.saved.read(cx).selected_value().cloned().unwrap_or_default();
+        let saved_as = self.find(&ruleset.name).is_some();
+        let edited = ruleset != self.find(&selected).unwrap_or_default();
+        let query = self.search.read(cx).value().to_lowercase();
+        let in_ruleset = self.in_ruleset;
         ui::sync(&self.name, &ruleset.name, window, cx);
         let theme = cx.theme().clone();
         let (muted, blue) = (theme.muted_foreground, Hsla::from(rgb(0x4f8cff)));
@@ -98,14 +135,15 @@ impl Render for RulesetView {
         // A click handler changing the ruleset
         let alter = |f: Box<dyn Fn(&mut Ruleset)>| {
             let hub = hub.clone();
-            move |_: &ClickEvent, _: &mut Window, _: &mut App| {
-                let mut r = hub.ruleset.lock().clone();
-                f(&mut r);
-                hub.set_ruleset(r);
-            }
+            move |_: &ClickEvent, _: &mut Window, _: &mut App| hub.edit_ruleset(target, &f)
         };
         let all = hub.stages();
-        let stages = all.iter().map(|s| {
+        let listed = all.iter().filter(|s| {
+            let code = s["codename"].as_str().unwrap_or("").to_string();
+            let name = s["display_name"].as_str().or(s["name"].as_str()).unwrap_or(&code).to_lowercase();
+            name.contains(&query) && (!in_ruleset || ruleset.neutral.contains(&code) || ruleset.counterpick.contains(&code))
+        });
+        let stages = listed.map(|s| {
             let code = s["codename"].as_str().unwrap_or("").to_string();
             let (kind, color) = if ruleset.neutral.contains(&code) {
                 ("Neutral", theme.primary)
@@ -176,9 +214,7 @@ impl Render for RulesetView {
                         .w(px(70.))
                         .flex()
                         .child(ui::spin(format!("step-{i}"), n as i64, move |d, _, _| {
-                            let mut r = h.ruleset.lock().clone();
-                            r.strike_order[i] = (n as i64 + d).max(1) as usize;
-                            h.set_ruleset(r);
+                            h.edit_ruleset(target, |r| r.strike_order[i] = (n as i64 + d).max(1) as usize)
                         })),
                 )
                 .child(
@@ -204,12 +240,25 @@ impl Render for RulesetView {
         let bans = {
             let hub = hub.clone();
             ui::spin("bans", ruleset.ban_count as i64, move |d, _, _| {
-                let mut r = hub.ruleset.lock().clone();
-                r.ban_count = (r.ban_count as i64 + d).max(0) as usize;
-                hub.set_ruleset(r);
+                hub.edit_ruleset(target, |r| r.ban_count = (r.ban_count as i64 + d).max(0) as usize)
             })
         };
-        let (me, restart, n) = (cx.entity(), hub.clone(), self.n);
+        let (restart, own_hub, n) = (hub.clone(), hub.clone(), if target > 0 { target } else { self.n });
+        let last = boards.len() as i64;
+        let target_name = |n: i64| match boards.get((n - 1).max(0) as usize).filter(|_| n > 0) {
+            Some((name, true)) => format!("{name} (own ruleset)"),
+            Some((name, _)) => name.clone(),
+            None => "All scoreboards".into(),
+        };
+        let names: Vec<String> = (0..=last).map(target_name).collect();
+        let pick = cx.entity();
+        let filter = |id: &'static str, label: &'static str, only: bool| {
+            let button = Button::new(id).small().label(label);
+            if only == in_ruleset { button.primary() } else { button }.on_click(cx.listener(move |v, _, _, cx| {
+                v.in_ruleset = only;
+                cx.notify();
+            }))
+        };
         let bold = |text: &'static str| Label::new(text).text_sm().font_weight(FontWeight::BOLD);
         let page = |name: &'static str, path: &str| {
             h_flex()
@@ -223,6 +272,61 @@ impl Render for RulesetView {
             .child(
                 h_flex()
                     .gap_2()
+                    .child(bold("Applies to"))
+                    .child(
+                        Button::new("target")
+                            .small()
+                            .outline()
+                            .dropdown_caret(true)
+                            .label(target_name(target))
+                            .dropdown_menu(move |menu, _, _| {
+                                names.iter().enumerate().fold(menu, |menu, (i, name)| {
+                                    let pick = pick.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(name.clone())
+                                            .checked(i as i64 == target)
+                                            .on_click(move |_, _, cx| {
+                                                pick.update(cx, |v, cx| {
+                                                    v.target = i as i64;
+                                                    cx.notify();
+                                                })
+                                            }),
+                                    )
+                                })
+                            }),
+                    )
+                    .child(
+                        Checkbox::new("own")
+                            .label("Use its own ruleset")
+                            .checked(own)
+                            .disabled(target == 0)
+                            .on_click(move |on, _, _| own_hub.set_own_ruleset(target, *on)),
+                    )
+                    .child(
+                        Label::new(if own {
+                            format!("Editing {}'s own ruleset.", boards[target as usize - 1].0)
+                        } else {
+                            "Editing the ruleset shared by all scoreboards.".into()
+                        })
+                        .text_sm()
+                        .flex_1(),
+                    )
+                    .child(
+                        Button::new("restart")
+                            .small()
+                            .icon(ui::icon("undo"))
+                            .label("Restart stage strike")
+                            .on_click(move |_, _, _| {
+                                // The scoreboard picked, or all of them
+                                for n in if target > 0 { target..=target } else { 1..=last } {
+                                    let _ = restart.with(n, |b| b.strike.initialize());
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
                     .child(bold("Ruleset"))
                     .child(
                         div()
@@ -231,19 +335,38 @@ impl Render for RulesetView {
                     )
                     .child(bold("Name"))
                     .child(div().flex_1().child(Input::new(&self.name).small()))
+                    .when(edited, |row| row.child(Label::new("Edited").text_sm().text_color(theme.link)))
+                    .child(
+                        Button::new("revert")
+                            .small()
+                            .icon(ui::icon("undo"))
+                            .label("Revert")
+                            .tooltip("Back to the saved ruleset selected, undoing the changes made here")
+                            .disabled(!edited)
+                            .on_click(cx.listener(move |v, _, _, _| v.load(&selected))),
+                    )
+                    .child(
+                        Button::new("delete-ruleset")
+                            .small()
+                            .icon(ui::icon("cancel"))
+                            .label("Delete")
+                            .tooltip("Delete the saved ruleset")
+                            .disabled(!saved_as)
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.save(true);
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         Button::new("save-ruleset")
                             .small()
                             .icon(ui::icon("save"))
-                            .label("Save")
-                            .on_click(move |_, _, cx| me.read(cx).save()),
-                    )
-                    .child(
-                        Button::new("restart")
-                            .small()
-                            .icon(ui::icon("undo"))
-                            .label("Restart stage strike")
-                            .on_click(move |_, _, _| drop(restart.with(n, |b| b.strike.initialize()))),
+                            .label(if saved_as { "Update" } else { "Save new" })
+                            .disabled(ruleset.name.trim().is_empty())
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.save(false);
+                                cx.notify();
+                            })),
                     ),
             )
             .child(
@@ -263,7 +386,11 @@ impl Render for RulesetView {
                                             .gap_3()
                                             .child(count(ruleset.neutral.len(), "neutral", theme.primary))
                                             .child(count(ruleset.counterpick.len(), "counterpick", blue))
-                                            .child(count(unused, "not used", muted)),
+                                            .child(count(unused, "not used", muted))
+                                            .child(div().flex_1())
+                                            .child(div().w(px(180.)).child(Input::new(&self.search).small()))
+                                            .child(filter("all-stages", "All stages", false))
+                                            .child(filter("in-ruleset", "In ruleset", true)),
                                     )
                                     .child(
                                         Label::new(
@@ -328,7 +455,7 @@ impl Render for RulesetView {
 impl RulesetView {
     /// The scoreboard's stage strike as it stands, with what HyperDrive can do to it.
     fn strike(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let n = self.n;
+        let n = if self.target > 0 { self.target } else { self.n };
         let summary = self.hub.with(n, |b| {
             let s = b.strike.current();
             let turn = match s.player {

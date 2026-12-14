@@ -40,6 +40,22 @@ pub struct Board {
     pub name: String,
     /// The set, stream or station it follows
     pub track: Tracking,
+    /// Whether it strikes with a ruleset of its own, not the shared one
+    pub own_ruleset: bool,
+}
+
+/// Gives a scoreboard its ruleset; its striking restarts only if the rules changed.
+fn strike_with(b: &mut Board, ruleset: Ruleset) {
+    let same = Ruleset {
+        name: b.strike.ruleset.name.clone(),
+        videogame: b.strike.ruleset.videogame.clone(),
+        ..ruleset.clone()
+    } == b.strike.ruleset;
+    if same {
+        b.strike.ruleset = ruleset;
+    } else {
+        b.strike.set_ruleset(ruleset);
+    }
 }
 
 impl Board {
@@ -238,6 +254,7 @@ impl Hub {
             stats_seen: Default::default(),
             name: String::new(),
             track: Default::default(),
+            own_ruleset: false,
         });
         drop(boards);
         self.export_ruleset();
@@ -262,29 +279,58 @@ impl Hub {
         }
     }
 
-    /// Sets the shared ruleset; scoreboards restart striking only if its rules changed.
+    /// Sets the shared ruleset, for the scoreboards without one of their own.
     pub fn set_ruleset(&self, ruleset: Ruleset) {
         *self.ruleset.lock() = ruleset.clone();
-        for b in self.boards.lock().iter_mut() {
-            let same = Ruleset {
-                name: b.strike.ruleset.name.clone(),
-                videogame: b.strike.ruleset.videogame.clone(),
-                ..ruleset.clone()
-            } == b.strike.ruleset;
-            if same {
-                b.strike.ruleset = ruleset.clone();
-            } else {
-                b.strike.set_ruleset(ruleset.clone());
-            }
+        for b in self.boards.lock().iter_mut().filter(|b| !b.own_ruleset) {
+            strike_with(b, ruleset.clone());
         }
         self.export_ruleset();
     }
 
+    /// The ruleset scoreboard `n` strikes with: its own, else (and for 0) the shared one.
+    pub fn ruleset_for(&self, n: i64) -> Ruleset {
+        let own = self
+            .boards
+            .lock()
+            .get((n - 1).max(0) as usize)
+            .filter(|b| n > 0 && b.own_ruleset)
+            .map(|b| b.strike.ruleset.clone());
+        own.unwrap_or_else(|| self.ruleset.lock().clone())
+    }
+
+    /// Gives scoreboard `n` a ruleset of its own (a copy of the shared one), or takes it back.
+    pub fn set_own_ruleset(&self, n: i64, own: bool) {
+        let shared = self.ruleset.lock().clone();
+        if let Some(b) = self.boards.lock().get_mut((n - 1).max(0) as usize).filter(|_| n > 0) {
+            b.own_ruleset = own;
+            strike_with(b, shared);
+        }
+        self.export_ruleset();
+    }
+
+    /// Changes the ruleset of scoreboard `n` if it has its own, else (and for 0) the shared one.
+    pub fn edit_ruleset(&self, n: i64, f: impl FnOnce(&mut Ruleset)) {
+        let mut ruleset = self.ruleset_for(n);
+        f(&mut ruleset);
+        // (the lock is let go before the shared ruleset is set, which takes it again)
+        let own = self
+            .boards
+            .lock()
+            .get((n - 1).max(0) as usize)
+            .is_some_and(|b| n > 0 && b.own_ruleset);
+        if !own {
+            return self.set_ruleset(ruleset);
+        }
+        strike_with(&mut self.boards.lock()[n as usize - 1], ruleset);
+        self.export_ruleset();
+    }
+
     fn export_ruleset(&self) {
-        let value = self.ruleset.lock().to_json(&self.stages(), false);
-        self.ctx.state.set("score.ruleset", value.clone());
+        let stages = self.stages();
+        self.ctx.state.set("score.ruleset", self.ruleset.lock().to_json(&stages, false));
         for b in self.boards.lock().iter() {
-            self.ctx.state.set(&b.sb.key("ruleset"), value.clone());
+            self.ctx.state.set(&b.sb.key("ruleset"), b.strike.ruleset.to_json(&stages, false));
         }
     }
 
