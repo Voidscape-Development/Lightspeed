@@ -743,6 +743,13 @@ impl MainView {
                 .to_lowercase()
                 .contains(&query)
         });
+        // By start.gg game id, as the game is switched to when the event loads
+        let games = self.hub.ctx.games.clone();
+        let logos: std::collections::HashMap<String, std::path::PathBuf> = games
+            .games()
+            .values()
+            .filter_map(|g| Some((py_str(g.get("smashgg_game_id")?), games.path(g.get("logo_path")?.as_str()?))))
+            .collect();
         let cards = listed.enumerate().map(|(i, e)| {
             let (status, color) = match e["state"].as_str() {
                 Some("active") => ("IN PROGRESS", 0x1e8449),
@@ -785,7 +792,11 @@ impl MainView {
                         .bg(theme.muted)
                         .text_color(muted)
                         .font_weight(FontWeight::BOLD)
-                        .child(initials.to_uppercase()),
+                        // The game's logo when HyperDrive has the game, else its initials
+                        .map(|tile| match logos.get(&py_str(&e["gameId"])) {
+                            Some(logo) => tile.child(img(logo.clone()).size_8().object_fit(ObjectFit::Contain)),
+                            None => tile.child(initials.to_uppercase()),
+                        }),
                 )
                 .child(
                     v_flex()
