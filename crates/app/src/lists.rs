@@ -270,6 +270,8 @@ pub struct InfoView {
     inputs: Vec<(&'static str, Entity<InputState>)>,
     location: Picker,
     message: String,
+    /// The layouts' logo as it is on disk, and when it was last changed
+    logo: Option<(std::time::SystemTime, Arc<Image>)>,
 }
 
 fn label(key: &str) -> &'static str {
@@ -318,6 +320,7 @@ impl InfoView {
             inputs,
             location,
             message: String::new(),
+            logo: None,
         }
     }
 
@@ -369,6 +372,15 @@ impl InfoView {
 impl Render for InfoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = self.hub.clone();
+        // The logo is read again when its file changes
+        let path = lightspeed_logic::info::logo_path(&hub.ctx);
+        let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if changed != self.logo.as_ref().map(|l| l.0) {
+            let image = std::fs::read(&path)
+                .ok()
+                .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+            self.logo = changed.zip(image);
+        }
         let info = hub.info.lock();
         for (key, input) in &self.inputs {
             ui::sync(input, &info.get(key), window, cx);
@@ -431,8 +443,23 @@ impl Render for InfoView {
             )
             .child(
                 ui::card("Identity", "", cx)
-                    .child(f("tournamentName"))
-                    .child(f("eventName"))
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .items_start()
+                            .child(
+                                div()
+                                    .size(px(112.))
+                                    .flex_none()
+                                    .p_2()
+                                    .rounded(cx.theme().radius + px(2.))
+                                    .bg(cx.theme().muted)
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .children(self.logo.clone().map(|l| img(l.1).size_full().object_fit(ObjectFit::Contain))),
+                            )
+                            .child(v_flex().flex_1().gap_2().child(f("tournamentName")).child(f("eventName"))),
+                    )
                     .child(f(TAGLINE))
                     .child(
                         h_flex()

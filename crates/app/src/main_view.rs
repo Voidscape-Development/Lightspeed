@@ -13,7 +13,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::dock::{
     BasePanel, DockArea, DockEvent, DockLayout, DockPlacement, DockSkin, Panel, PanelEvent, PanelId, panel_handle, register_panel,
 };
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -24,7 +24,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightspeed_core::json::py_str;
 use lightspeed_logic::hub::Hub;
-use lightspeed_startgg::lookup::normalize_event_url;
+use lightspeed_startgg::client::Client;
+use lightspeed_startgg::lookup::{LookupError, Parsed, fetch_tournament_events, parse_tournament_input, parse_tournament_link};
 use lightspeed_tournament::{Event, Manager};
 use serde_json::Value;
 use std::sync::Arc;
@@ -197,6 +198,11 @@ pub struct MainView {
     entrants: String,
     /// Whether the bar asks for a tournament's URL
     asking: bool,
+    /// The events of the tournament looked up there, its name, and what the dialog says
+    events: Vec<Value>,
+    events_of: String,
+    looking: String,
+    filter: Entity<InputState>,
     /// How many things are loading in the background
     busy: usize,
     status: String,
@@ -266,7 +272,15 @@ impl MainView {
         })
         .detach();
 
-        let url = cx.new(|cx| InputState::new(window, cx).placeholder("start.gg event URL"));
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder("start.gg tournament or event link"));
+        // Enter looks the link up
+        cx.subscribe(&url, |this, _, e: &InputEvent, cx| {
+            if let InputEvent::PressEnter { .. } = e {
+                this.look_up(false, cx)
+            }
+        })
+        .detach();
+        let filter = ui::text("Filter...", window, cx, |_: &mut Self, _, _, cx| cx.notify());
         let saved = hub.ctx.settings.get_str("TOURNAMENT_URL").unwrap_or_default();
         url.update(cx, |s, cx| s.set_value(saved, window, cx));
         let games: Vec<(SharedString, String)> = hub
@@ -364,6 +378,10 @@ impl MainView {
             tournament: String::new(),
             entrants: "Tournament".into(),
             asking: false,
+            events: vec![],
+            events_of: String::new(),
+            looking: String::new(),
+            filter,
             busy: 0,
             status: String::new(),
             sets: None,
@@ -464,10 +482,7 @@ impl MainView {
                 .primary()
                 .small()
                 .label("Load tournament")
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.asking = !v.asking;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|v, _, _, cx| v.ask(false, cx)))
                 .into_any_element()
         } else {
             let me = me.clone();
@@ -484,14 +499,16 @@ impl MainView {
                         .child(Label::new(self.tournament.clone()).text_sm().font_weight(FontWeight::BOLD)),
                 )
                 .dropdown_menu(move |menu, _, _| {
-                    let (repull, other, unload) = (me.clone(), me.clone(), me.clone());
+                    let (repull, other, unload, events) = (me.clone(), me.clone(), me.clone(), me.clone());
                     menu.item(PopupMenuItem::new("Repull entrants").on_click(move |_, _, cx| repull.read(cx).manager.load_entrants()))
-                        .item(PopupMenuItem::new("Load a different tournament…").on_click(move |_, _, cx| {
-                            other.update(cx, |v, cx| {
-                                v.asking = true;
-                                cx.notify();
-                            })
-                        }))
+                        .item(
+                            PopupMenuItem::new("Load a different tournament…")
+                                .on_click(move |_, _, cx| other.update(cx, |v, cx| v.ask(false, cx))),
+                        )
+                        .item(
+                            PopupMenuItem::new("Switch to another of its events…")
+                                .on_click(move |_, _, cx| events.update(cx, |v, cx| v.ask(true, cx))),
+                        )
                         .item(
                             PopupMenuItem::new("Unload tournament")
                                 .on_click(move |_, window, cx| unload.update(cx, |v, cx| v.unload(window, cx))),
@@ -661,34 +678,195 @@ impl MainView {
             })
     }
 
-    /// Asks for the tournament to load, under the bar.
-    fn ask_url(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .bg(cx.theme().popover)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(Label::new("Tournament").text_sm().font_weight(FontWeight::BOLD))
-            .child(div().w(px(460.)).child(Input::new(&self.url).small()))
-            .child(
-                Button::new("load")
-                    .primary()
-                    .small()
-                    .label("Load")
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        let url = normalize_event_url(v.url.read(cx).value().trim());
-                        v.hub.ctx.settings.set("TOURNAMENT_URL", url.clone().into());
-                        v.manager.set_tournament(&url, false);
-                        v.asking = false;
+    /// Opens the dialog loading a tournament; with `events`, on the events of the one loaded.
+    fn ask(&mut self, events: bool, cx: &mut Context<Self>) {
+        (self.asking, self.looking) = (true, String::new());
+        self.events.clear();
+        if events {
+            self.look_up(true, cx);
+        }
+        cx.notify();
+    }
+
+    /// Loads the event typed in, or lists the events of the tournament typed in (always, with `events`).
+    fn look_up(&mut self, events: bool, cx: &mut Context<Self>) {
+        let text = self.url.read(cx).value().to_string();
+        let parsed = if events {
+            parse_tournament_link(&text)
+        } else {
+            parse_tournament_input(&text)
+        };
+        match parsed {
+            Some(Parsed::Event { url }) => self.load_event(url, cx),
+            Some(Parsed::Tournament { slug, short, .. }) => {
+                self.looking = "Loading events...".into();
+                self.events.clear();
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { fetch_tournament_events(&Client::default(), &slug, short) });
+                cx.spawn(async move |this, cx| {
+                    let found = found.await;
+                    let _ = this.update(cx, |v, cx| {
+                        match found {
+                            Ok(t) => {
+                                v.events = t["events"].as_array().cloned().unwrap_or_default();
+                                v.events_of = py_str(&t["tournamentName"]);
+                                v.looking.clear();
+                            }
+                            Err(LookupError::NoEvents(_)) => v.looking = "This tournament has no events.".into(),
+                            Err(_) => v.looking = "The tournament's events could not be loaded.".into(),
+                        }
                         cx.notify();
-                    })),
+                    });
+                })
+                .detach();
+            }
+            None => self.looking = "Paste a start.gg tournament or event link.".into(),
+        }
+        cx.notify();
+    }
+
+    fn load_event(&mut self, url: String, cx: &mut Context<Self>) {
+        self.hub.ctx.settings.set("TOURNAMENT_URL", url.clone().into());
+        self.manager.set_tournament(&url, false);
+        self.asking = false;
+        cx.notify();
+    }
+
+    /// The dialog loading a tournament: its link, then its events to pick one from.
+    fn event_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let query = self.filter.read(cx).value().to_lowercase();
+        let listed = self.events.iter().filter(|e| {
+            format!("{} {}", py_str(&e["name"]), py_str(&e["game"]))
+                .to_lowercase()
+                .contains(&query)
+        });
+        let cards = listed.enumerate().map(|(i, e)| {
+            let (status, color) = match e["state"].as_str() {
+                Some("active") => ("IN PROGRESS", 0x1e8449),
+                Some("completed") => ("COMPLETED", 0x6b7280),
+                _ => ("UPCOMING", 0x2563eb),
+            };
+            let game = py_str(&e["game"]);
+            let initials: String = game.split_whitespace().filter_map(|w| w.chars().next()).take(3).collect();
+            let date = e["startAt"]
+                .as_f64()
+                .map(lightspeed_logic::info::short_date)
+                .filter(|d| !d.is_empty());
+            let place = if e["location"] == "online" { "Online" } else { "Offline" };
+            let details = [
+                Some(game),
+                Some(format!("{} entrants", py_str(&e["numEntrants"]))),
+                date,
+                Some(place.into()),
+            ];
+            let details: Vec<String> = details.into_iter().flatten().filter(|d| !d.is_empty()).collect();
+            let url = py_str(&e["url"]);
+            h_flex()
+                .id(("event", i))
+                .gap_3()
+                .p_2()
+                .rounded(theme.radius)
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .hover(|s| s.border_color(theme.primary))
+                .child(div().w_1().h_10().rounded_full().bg(rgb(color)))
+                .child(
+                    div()
+                        .size_10()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .text_color(muted)
+                        .font_weight(FontWeight::BOLD)
+                        .child(initials.to_uppercase()),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(Label::new(py_str(&e["name"])).font_weight(FontWeight::BOLD))
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .rounded_full()
+                                        .bg(rgb(color))
+                                        .text_color(rgb(0xffffff))
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(status),
+                                ),
+                        )
+                        .child(Label::new(details.join("  ·  ")).text_sm().text_color(muted)),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| v.load_event(url.clone(), cx)))
+        });
+        let header = match (self.looking.is_empty(), self.events.len()) {
+            (false, _) => self.looking.clone(),
+            (true, 0) => "A tournament's link lists its events; an event's link loads it.".into(),
+            (true, n) => format!("{} · {n} events", self.events_of),
+        };
+        let dialog = v_flex()
+            .w(px(660.))
+            .max_h(px(640.))
+            .p_4()
+            .gap_3()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius + px(4.))
+            .child(
+                h_flex()
+                    .child(
+                        Label::new(if self.events.is_empty() {
+                            "Load tournament"
+                        } else {
+                            "Select an event"
+                        })
+                        .font_weight(FontWeight::BOLD)
+                        .flex_1(),
+                    )
+                    .child(
+                        Button::new("close-events")
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.asking = false;
+                                cx.notify();
+                            })),
+                    ),
             )
-            .child(Button::new("cancel").small().label("Cancel").on_click(cx.listener(|v, _, _, cx| {
-                v.asking = false;
-                cx.notify();
-            })))
+            .child(
+                h_flex().gap_2().child(div().flex_1().child(Input::new(&self.url).small())).child(
+                    Button::new("load")
+                        .primary()
+                        .small()
+                        .label("Load")
+                        .on_click(cx.listener(|v, _, _, cx| v.look_up(false, cx))),
+                ),
+            )
+            .child(Label::new(header).text_sm().text_color(muted))
+            .when(!self.events.is_empty(), |d| d.child(Input::new(&self.filter).small()))
+            .child(v_flex().id("events").gap_2().min_h_0().overflow_y_scrollbar().children(cards));
+        // Over the whole window, which it keeps clicks from
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui_kit::black().opacity(0.5))
+            .child(dialog)
     }
 
     fn shown(&self, ix: usize, cx: &App) -> bool {
@@ -1003,17 +1181,19 @@ impl Render for MainView {
                 .child(div().flex_1().min_h_0().child(view))
         };
         v_flex()
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.top_bar(cx))
-            .when(self.asking, |c| c.child(self.ask_url(cx)))
             .children(self.naming.clone().map(|input| self.ask_name(&input, cx)))
             .when(self.page == 1, |c| c.child(page("Settings", self.settings.clone().into(), cx)))
             .when(self.page == 2, |c| {
                 c.child(page("Player database", self.players.clone().into(), cx))
             })
             .when(self.page == 0, |c| c.child(div().flex_1().min_h_0().child(self.dock.clone())))
+            // Last, so it's drawn over everything else
+            .when(self.asking, |c| c.child(self.event_dialog(cx)))
     }
 }
 

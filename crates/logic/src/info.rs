@@ -42,6 +42,11 @@ fn local_date(secs: f64) -> Option<(i16, i8, i8)> {
     Some((date.year(), date.month(), date.day()))
 }
 
+/// A Unix time's local date as M/d/yyyy, "" if it isn't one.
+pub fn short_date(secs: f64) -> String {
+    local_date(secs).map_or(String::new(), |(y, m, d)| format!("{m}/{d}/{y}"))
+}
+
 /// "yyyy-mm-dd" (the fields' and the browser's form) as the layouts get it: M/d/yy, en-US's short date.
 fn export_date(iso: &str) -> Option<String> {
     let mut parts = iso.splitn(3, '-').map(|p| p.parse::<u32>().ok());
