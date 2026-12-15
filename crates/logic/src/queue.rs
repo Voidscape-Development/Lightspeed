@@ -105,6 +105,18 @@ pub fn estimate_starts(sets: &[Value], durations: &Durations, now: f64) -> Vec<(
         .collect()
 }
 
+/// When a queued set starts, from its estimate: "Now", "~12 min (18:40)" in local time, or "".
+pub fn eta_text(eta: Option<i64>, minutes: Option<i64>) -> String {
+    match (eta, minutes) {
+        (Some(_), Some(0)) => "Now".into(),
+        (Some(eta), Some(minutes)) => {
+            let at = jiff::Timestamp::from_second(eta).map(|t| t.to_zoned(jiff::tz::TimeZone::system()));
+            at.map_or(format!("~{minutes} min"), |at| format!("~{minutes} min ({})", at.strftime("%H:%M")))
+        }
+        _ => String::new(),
+    }
+}
+
 // ---------------------------------------------------- model
 
 #[derive(Clone, Debug, Default)]

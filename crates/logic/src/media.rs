@@ -32,7 +32,7 @@ pub fn root(ctx: &AppContext) -> PathBuf {
         .map_or(PathBuf::from("."), Path::to_path_buf)
 }
 
-fn on_disk(root: &Path, path: &str) -> PathBuf {
+pub fn on_disk(root: &Path, path: &str) -> PathBuf {
     root.join(path.trim_start_matches("./"))
 }
 
@@ -57,6 +57,39 @@ pub fn avatar_paths(team: &str, name: &str) -> Vec<String> {
 
 pub fn find_avatar(root: &Path, team: &str, name: &str) -> Option<String> {
     avatar_paths(team, name).into_iter().find(|p| on_disk(root, p).is_file())
+}
+
+/// Where a person's avatar is saved: over the one they have, or as their tag alone, which works
+/// with any sponsor.
+pub fn new_avatar_path(root: &Path, team: &str, name: &str) -> String {
+    find_avatar(root, team, name).unwrap_or_else(|| avatar_paths("", name).remove(0))
+}
+
+/// A person's custom data folder, or where it would be made.
+pub fn custom_folder(root: &Path, name: &str, team: &str) -> String {
+    find_folder(root, name, team).unwrap_or_else(|| format!("{CUSTOM_PLAYER_DIR}/{}", sanitize(name).trim()))
+}
+
+/// The names of the files in a custom data folder.
+pub fn custom_files(root: &Path, folder: &str) -> Vec<String> {
+    files(root, folder).into_iter().map(|f| f.0).collect()
+}
+
+/// Copies the image at `source` to `destination` as a PNG, converting it if it's in another format.
+pub fn save_png(root: &Path, source: &Path, destination: &str) -> Result<(), String> {
+    let to = on_disk(root, destination);
+    std::fs::create_dir_all(to.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
+    // Written next to it then moved, so layouts never load half a file
+    let temporary = to.with_extension("png.tmp");
+    if source.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        std::fs::copy(source, &temporary).map(|_| ()).map_err(|e| e.to_string())?;
+    } else {
+        let image = image::open(source).map_err(|e| e.to_string())?;
+        image
+            .save_with_format(&temporary, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(temporary, to).map_err(|e| e.to_string())
 }
 
 pub fn team_logo_path(team: &str) -> String {

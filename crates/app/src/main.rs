@@ -9,6 +9,7 @@ mod queue;
 mod ruleset;
 mod scoreboard;
 mod settings;
+mod theme;
 mod ui;
 
 use gpui_kit::*;
@@ -73,18 +74,53 @@ fn main() {
         manager.set_tournament(&url, true);
     }
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
-        gpui_kit::init(cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(860.)), cx)),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, move |window, cx| {
-            window.set_window_title("HyperDrive");
-            cx.new(|cx| main_view::MainView::new(hub, manager, rx, port, window, cx))
-        })
-        .detach_and_log_err(cx);
-    });
+    gpui_kit::application()
+        .with_assets(Assets(paths.assets().join("icons")))
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            theme::apply(&settings, cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(860.)), cx)),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                window.set_window_title("HyperDrive");
+                cx.new(|cx| main_view::MainView::new(hub, manager, rx, window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
+}
+
+/// The components' icons, and HyperDrive's own under "hd/" (assets/icons).
+struct Assets(std::path::PathBuf);
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match path.strip_prefix("hd/") {
+            Some(icon) => Ok(std::fs::read_to_string(self.0.join(icon))
+                .ok()
+                .map(|svg| glyph(svg).into_bytes().into())),
+            None => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}
+
+/// HyperDrive's icons are white glyphs over a black outline or backing, made for a dark background.
+/// Keeps the white as the icon's shape (a luminance mask), so it's drawn in the theme's text color.
+fn glyph(svg: String) -> String {
+    let start = svg.find("<svg").and_then(|i| Some(i + svg[i..].find('>')? + 1));
+    let (Some(start), Some(end)) = (start, svg.rfind("</svg>")) else {
+        return svg;
+    };
+    if !svg.to_lowercase().contains("#ffffff") {
+        return svg;
+    }
+    let (open, body) = (&svg[..start], &svg[start..end]);
+    format!(r##"{open}<mask id="hd">{body}</mask><rect width="100%" height="100%" fill="#fff" mask="url(#hd)"/></svg>"##)
 }
 
 /// Logs to stderr: `RUST_LOG`-free, info and up.

@@ -2,8 +2,9 @@
 
 use crate::scoreboard::{PlayerCard, Rev, Seat};
 use crate::ui::{self, Picker};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::color_picker::{ColorPicker, ColorPickerState};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::Select;
@@ -51,8 +52,9 @@ pub struct BattleView {
     hub: Arc<Hub>,
     rev: Entity<Rev>,
     mode: Picker,
-    /// Each team's name, short name and color
-    team: [[Entity<InputState>; 3]; 2],
+    /// Each team's name and short name, and its color
+    team: [[Entity<InputState>; 2]; 2],
+    colors: [Entity<ColorPickerState>; 2],
     cards: [Vec<Entity<PlayerCard>>; 2],
 }
 
@@ -70,15 +72,18 @@ impl BattleView {
             },
         );
         let team = [0, 1].map(|t| {
-            [("Team name", 0), ("Short name", 1), ("#rrggbb", 2)].map(|(placeholder, field)| {
+            [("Team name", 0), ("Short name", 1)].map(|(placeholder, field)| {
                 ui::text(placeholder, window, cx, move |this: &mut Self, v, _, _| {
-                    if field < 2 || (v.len() == 7 && v.starts_with('#')) {
-                        this.hub
-                            .battle
-                            .lock()
-                            .edit_team(t, |tm| *[&mut tm.name, &mut tm.short_name, &mut tm.color][field] = v);
-                    }
+                    this.hub
+                        .battle
+                        .lock()
+                        .edit_team(t, |tm| *[&mut tm.name, &mut tm.short_name][field] = v);
                 })
+            })
+        });
+        let colors = [0, 1].map(|t| {
+            ui::color(window, cx, move |this: &mut Self, v, _| {
+                this.hub.battle.lock().edit_team(t, |tm| tm.color = v)
             })
         });
         Self {
@@ -86,6 +91,7 @@ impl BattleView {
             rev,
             mode,
             team,
+            colors,
             cards: Default::default(),
         }
     }
@@ -99,27 +105,24 @@ impl BattleView {
             .child(
                 h_flex()
                     .gap_1()
+                    .child(ColorPicker::new(&self.colors[t]).small())
                     .child(div().flex_1().child(Input::new(&self.team[t][0]).small()))
-                    .child(div().w(px(80.)).child(Input::new(&self.team[t][1]).small()))
-                    .child(div().w(px(90.)).child(Input::new(&self.team[t][2]).small())),
+                    .child(div().w(px(80.)).child(Input::new(&self.team[t][1]).small())),
             )
             .child(
                 h_flex()
                     .gap_1()
                     .items_center()
                     .child(button(("up", t), label, hub, battle(move |b| b.team_scored(t))))
-                    .child(button(("down", t), "Undo", hub, battle(move |b| b.undo_team_scored(t))).ghost())
-                    .child(
-                        button(
-                            ("next", t),
-                            "Next player",
-                            hub,
-                            battle(move |b| {
-                                b.next_active(t);
-                            }),
-                        )
-                        .ghost(),
-                    )
+                    .child(button(("down", t), "Undo", hub, battle(move |b| b.undo_team_scored(t))))
+                    .child(button(
+                        ("next", t),
+                        "Next player",
+                        hub,
+                        battle(move |b| {
+                            b.next_active(t);
+                        }),
+                    ))
                     .child(
                         Label::new(format!("Stocks left {} · plays left {}", b.stocks_left(t), b.plays_left(t)))
                             .text_xs()
@@ -142,9 +145,9 @@ impl BattleView {
                                 let s = b.teams[t].players[p].spinner;
                                 b.set_spinner((t, p), s + d);
                             }))
-                            .child(button(("play", id), "Play", hub, battle(move |b| b.set_active_player(t, p))).ghost())
-                            .child(button(("mvup", id), "↑", hub, battle(move |b| b.move_player((t, p), -1))).ghost())
-                            .child(button(("mvdn", id), "↓", hub, battle(move |b| b.move_player((t, p), 1))).ghost()),
+                            .child(button(("play", id), "Play", hub, battle(move |b| b.set_active_player(t, p))))
+                            .child(button(("mvup", id), "↑", hub, battle(move |b| b.move_player((t, p), -1))))
+                            .child(button(("mvdn", id), "↓", hub, battle(move |b| b.move_player((t, p), 1)))),
                     )
                     .child(card.clone())
             }))
@@ -159,9 +162,10 @@ impl Render for BattleView {
         ui::sync_pick(&self.mode, mode, window, cx);
         for t in 0..2 {
             let tm = &b.teams[t];
-            for (input, value) in self.team[t].iter().zip([&tm.name, &tm.short_name, &tm.color]) {
+            for (input, value) in self.team[t].iter().zip([&tm.name, &tm.short_name]) {
                 ui::sync(input, value, window, cx);
             }
+            ui::sync_color(&self.colors[t], &tm.color, ui::TEAM_COLORS[t], window, cx);
             cards(
                 &mut self.cards[t],
                 tm.players.len(),
@@ -232,8 +236,8 @@ impl Render for BattleView {
                         )
                     })
                     .child(div().flex_1())
-                    .child(button("reset-stocks", "Reset stocks", &hub, battle(|b| b.reset_all_stocks())).ghost())
-                    .child(button("reset-all", "Reset everything", &hub, battle(|b| b.reset_everything())).ghost()),
+                    .child(button("reset-stocks", "Reset stocks", &hub, battle(|b| b.reset_all_stocks())))
+                    .child(button("reset-all", "Reset everything", &hub, battle(|b| b.reset_everything()))),
             )
             .child(
                 h_flex()
@@ -278,17 +282,22 @@ impl Render for CommsView {
                     .gap_3()
                     .child(ui::stepper(
                         "count",
-                        "Commentators",
+                        "Number of commentators",
                         count as i64,
                         step(|c, d| c.set_count((c.players.len() as i64 + d).max(0) as usize)),
                     ))
                     .child(ui::stepper(
                         "chars",
-                        "Characters",
+                        "Characters per player",
                         characters as i64,
                         step(|c, d| c.set_characters((c.characters as i64 + d).max(1) as usize)),
                     )),
             )
+            .child(ui::web_page(
+                &hub,
+                "commentary-dashboard",
+                "for the commentary dashboard: the players' info and stats, and what's up next.",
+            ))
             .children(self.cards.iter().enumerate().map(|(i, card)| {
                 let (up, down) = (hub.clone(), hub.clone());
                 v_flex()
@@ -301,15 +310,13 @@ impl Render for CommsView {
                             .child(
                                 Button::new(("up", i))
                                     .small()
-                                    .ghost()
-                                    .label("↑")
+                                    .icon(crate::ui::icon("arrow_up"))
                                     .on_click(move |_, _, _| up.comms.lock().swap(i, i.wrapping_sub(1))),
                             )
                             .child(
                                 Button::new(("down", i))
                                     .small()
-                                    .ghost()
-                                    .label("↓")
+                                    .icon(crate::ui::icon("arrow_down"))
                                     .on_click(move |_, _, _| down.comms.lock().swap(i, i + 1)),
                             ),
                     )
@@ -333,7 +340,7 @@ impl DisplayView {
         v_flex()
             .gap_1()
             .child(
-                Label::new(if kind == "folder" { "Layout folders" } else { "Groups" })
+                Label::new(if kind == "folder" { "Layouts" } else { "Groups" })
                     .text_sm()
                     .text_color(cx.theme().muted_foreground),
             )
@@ -351,8 +358,7 @@ impl DisplayView {
                         row.child(
                             Button::new(("remove", i))
                                 .small()
-                                .ghost()
-                                .label("×")
+                                .icon(crate::ui::icon("cancel"))
                                 .on_click(move |_, _, _| remove.display_do(|d| d.remove_group(&n))),
                         )
                     })
@@ -365,7 +371,7 @@ impl Render for DisplayView {
         let state = self.hub.display.lock().state();
         let hub = &self.hub;
         let all = |id: &'static str, label: &str, action: &'static str| {
-            button(id, label, hub, move |h| drop(h.display_do(|d| d.set_all(action)))).ghost()
+            button(id, label, hub, move |h| drop(h.display_do(|d| d.set_all(action))))
         };
         v_flex()
             .gap_3()
@@ -373,12 +379,22 @@ impl Render for DisplayView {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(all("show-all", "Show all", "show"))
-                    .child(all("hide-all", "Hide all", "hide"))
-                    .child(button("refresh", "Refresh", hub, |h| h.display_do(|d| d.refresh_folders())).ghost()),
+                    .child(all("show-all", "Show all", "show").flex_1())
+                    .child(all("hide-all", "Hide all", "hide").flex_1())
+                    .child(
+                        button("refresh", "", hub, |h| h.display_do(|d| d.refresh_folders()))
+                            .icon(ui::icon("undo"))
+                            .flex_1(),
+                    ),
             )
-            .child(self.list("folder", &state["folders"], cx))
-            .child(self.list("group", &state["groups"], cx))
+            .child(
+                ui::group("", cx)
+                    .bg(cx.theme().popover)
+                    .p_3()
+                    .gap_3()
+                    .child(self.list("group", &state["groups"], cx))
+                    .child(self.list("folder", &state["folders"], cx)),
+            )
             .child(
                 Label::new("Layouts with ?display=<group> in their URL are also hidden with their group")
                     .text_xs()

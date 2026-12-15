@@ -3,7 +3,7 @@
 use crate::panels::cards;
 use crate::scoreboard::{PlayerCard, Rev, Seat};
 use crate::ui::{self, Picker};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
@@ -162,7 +162,7 @@ impl Render for PlayerListView {
                     .flex_wrap()
                     .child(ui::stepper(
                         "slots",
-                        "Slots",
+                        "Number of slots",
                         n as i64,
                         step(|l, d| l.set_slots((l.slots.len() as i64 + d).max(0) as usize)),
                     ))
@@ -174,7 +174,7 @@ impl Render for PlayerListView {
                     ))
                     .child(ui::stepper(
                         "chars",
-                        "Characters",
+                        "Characters per player",
                         l.characters as i64,
                         step(|l, d| l.set_characters((l.characters as i64 + d).max(0) as usize)),
                     ))
@@ -188,8 +188,20 @@ impl Render for PlayerListView {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(Button::new("collapse").small().ghost().label("Collapse all").on_click(fold(true)))
-                    .child(Button::new("expand").small().ghost().label("Expand all").on_click(fold(false)))
+                    .child(
+                        Button::new("collapse")
+                            .small()
+                            .icon(ui::icon("arrow_right"))
+                            .label("Collapse all")
+                            .on_click(fold(true)),
+                    )
+                    .child(
+                        Button::new("expand")
+                            .small()
+                            .icon(ui::icon("arrow_down"))
+                            .label("Expand all")
+                            .on_click(fold(false)),
+                    )
                     .child(
                         Button::new("standings")
                             .small()
@@ -202,8 +214,7 @@ impl Render for PlayerListView {
                     .child(
                         Button::new("results")
                             .small()
-                            .ghost()
-                            .label("Descriptive text for results")
+                            .label("Generate Descriptive Text for Results")
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.results = !v.results;
                                 cx.notify();
@@ -215,8 +226,7 @@ impl Render for PlayerListView {
                 let slot = &l.slots[s];
                 let collapsed = self.collapsed[s];
                 let h = hub.clone();
-                v_flex()
-                    .gap_1()
+                ui::group("", cx)
                     .child(
                         h_flex()
                             .gap_2()
@@ -224,16 +234,15 @@ impl Render for PlayerListView {
                             .child(
                                 Button::new(("fold", s))
                                     .small()
-                                    .ghost()
-                                    .label(if collapsed { "▸" } else { "▾" })
+                                    .icon(ui::icon(if collapsed { "arrow_right" } else { "arrow_down" }))
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         v.collapsed[s] = !v.collapsed[s];
                                         cx.notify();
                                     })),
                             )
-                            .child(Label::new(format!("{}", s + 1)).w(px(20.)))
-                            .child(div().w(px(220.)).child(Input::new(&self.names[s]).small()))
-                            .when(slot.name.is_empty(), |c| {
+                            .child(Label::new(format!("{}.", s + 1)).font_weight(FontWeight::BOLD).w_6().text_right())
+                            .child(div().flex_1().child(Input::new(&self.names[s]).small()))
+                            .when(slot.name.is_empty() && l.placeholder(s) != "Team Name", |c| {
                                 c.child(Label::new(l.placeholder(s)).text_xs().text_color(cx.theme().muted_foreground))
                             })
                             .when(l.show_scores, |c| {
@@ -261,16 +270,18 @@ pub struct InfoView {
     inputs: Vec<(&'static str, Entity<InputState>)>,
     location: Picker,
     message: String,
+    /// The layouts' logo as it is on disk, and when it was last changed
+    logo: Option<(std::time::SystemTime, Arc<Image>)>,
 }
 
 fn label(key: &str) -> &'static str {
     match key {
-        "tournamentName" => "Tournament",
-        "eventName" => "Event",
-        "address" => "Address",
-        "cityState" => "City, state",
-        "shortLink" => "Short link",
-        "timezone" => "Time zone",
+        "tournamentName" => "Tournament Name",
+        "eventName" => "Event Name",
+        "address" => "Location",
+        "cityState" => "City, State",
+        "shortLink" => "Short Link",
+        "timezone" => "Time Zone",
         "hashtag" => "Hashtag",
         "discord" => "Discord",
         "startAt" => "Start (yyyy-mm-dd)",
@@ -309,6 +320,7 @@ impl InfoView {
             inputs,
             location,
             message: String::new(),
+            logo: None,
         }
     }
 
@@ -329,29 +341,46 @@ impl InfoView {
         .detach();
     }
 
-    fn field(&self, key: &'static str, info: &TournamentInfo, control: AnyElement, warning: Hsla) -> impl IntoElement {
+    /// A field's name over its control, and how to get back what the tournament had.
+    fn field(&self, key: &'static str, info: &TournamentInfo, cx: &App) -> AnyElement {
         let hub = self.hub.clone();
         let loaded = info.loaded.get(key).map(lightspeed_core::json::py_str).unwrap_or_default();
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(Label::new(label(key)).text_sm().w(px(140.)))
-            .child(div().flex_1().child(control))
-            .when(info.is_edited(key), |c| {
-                c.child(Label::new("Edited").text_xs().text_color(warning)).child(
+        let control = match self.inputs.iter().find(|i| i.0 == key) {
+            Some((_, input)) => Input::new(input).small().into_any_element(),
+            None => Select::new(&self.location).small().placeholder("Not set").into_any_element(),
+        };
+        let name = Label::new(label(key))
+            .text_sm()
+            .font_weight(FontWeight::BOLD)
+            .text_color(cx.theme().muted_foreground);
+        v_flex()
+            .flex_1()
+            .gap_1()
+            .child(h_flex().gap_2().h_6().child(name).when(info.is_edited(key), |c| {
+                c.child(Label::new("Edited").text_xs().text_color(cx.theme().warning)).child(
                     Button::new(key)
-                        .small()
-                        .ghost()
+                        .xsmall()
                         .label(format!("Back to {loaded}"))
                         .on_click(move |_, _, _| hub.info.lock().revert(&[key])),
                 )
-            })
+            }))
+            .child(control)
+            .into_any_element()
     }
 }
 
 impl Render for InfoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hub = self.hub.clone();
+        // The logo is read again when its file changes
+        let path = lightspeed_logic::info::logo_path(&hub.ctx);
+        let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if changed != self.logo.as_ref().map(|l| l.0) {
+            let image = std::fs::read(&path)
+                .ok()
+                .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+            self.logo = changed.zip(image);
+        }
         let info = hub.info.lock();
         for (key, input) in &self.inputs {
             ui::sync(input, &info.get(key), window, cx);
@@ -361,23 +390,48 @@ impl Render for InfoView {
         let loaded = hub.manager.as_ref().is_some_and(|m| m.provider().is_some());
         let edited = info.edited_count();
         let banner = info.banner();
-        let warning = cx.theme().warning;
+        let muted = cx.theme().muted_foreground;
         let (h1, h2, h3, h4) = (hub.clone(), hub.clone(), hub.clone(), hub.clone());
+        let f = |key| self.field(key, &info, cx);
+        let row = |a: AnyElement, b: AnyElement| h_flex().gap_4().items_start().child(a).child(b);
+        let (title, note) = match (loaded, edited) {
+            (false, _) => (
+                "No tournament loaded".to_string(),
+                "Fill these in by hand, or load a tournament to fill them in.",
+            ),
+            (true, 0) => ("From the tournament".to_string(), "What the layouts show about the event."),
+            (true, n) => (
+                format!("{n} changed since the tournament loaded"),
+                "Edited fields stay as they are when it updates.",
+            ),
+        };
         v_flex()
-            .gap_2()
+            .gap_3()
             .p_3()
             .child(
                 h_flex()
                     .gap_2()
-                    .items_center()
-                    .child(Label::new(match edited {
-                        0 => "What the layouts show about the event".to_string(),
-                        n => format!("{n} changed since the tournament loaded"),
+                    .child(div().size_2().rounded_full().bg(if loaded {
+                        rgb(crate::theme::STATUS_OK).into()
+                    } else {
+                        muted.opacity(0.5)
                     }))
-                    .child(div().flex_1())
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(Label::new(title).text_sm().font_weight(FontWeight::BOLD))
+                            .child(Label::new(note).text_sm()),
+                    )
+                    .child(
+                        Button::new("clear")
+                            .small()
+                            .label("Clear all")
+                            .on_click(move |_, _, _| h2.info.lock().clear()),
+                    )
                     .child(
                         Button::new("load")
                             .small()
+                            .icon(ui::icon("refresh"))
                             .label("Load from tournament")
                             .disabled(!loaded)
                             .on_click(move |_, _, _| {
@@ -385,114 +439,123 @@ impl Render for InfoView {
                                     m.get_tournament_data(false);
                                 }
                             }),
-                    )
-                    .child(
-                        Button::new("clear")
-                            .small()
-                            .ghost()
-                            .label("Clear")
-                            .on_click(move |_, _, _| h2.info.lock().clear()),
                     ),
             )
-            .children(
-                self.inputs
-                    .iter()
-                    .map(|(key, input)| self.field(key, &info, Input::new(input).small().into_any_element(), warning)),
-            )
-            .child(self.field(
-                "locationType",
-                &info,
-                Select::new(&self.location).small().placeholder("Not set").into_any_element(),
-                warning,
-            ))
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Label::new("Banner").text_sm().w(px(140.)))
+                ui::card("Identity", "", cx)
                     .child(
-                        Label::new(if banner.is_empty() { "No banner".into() } else { banner.clone() })
-                            .text_sm()
-                            .flex_1(),
+                        h_flex()
+                            .gap_4()
+                            .items_start()
+                            .child(
+                                div()
+                                    .size(px(112.))
+                                    .flex_none()
+                                    .p_2()
+                                    .rounded(cx.theme().radius + px(2.))
+                                    .bg(cx.theme().muted)
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .children(self.logo.clone().map(|l| img(l.1).size_full().object_fit(ObjectFit::Contain))),
+                            )
+                            .child(v_flex().flex_1().gap_2().child(f("tournamentName")).child(f("eventName"))),
                     )
-                    .when(!banner.is_empty(), |c| {
-                        c.child(
-                            Button::new("no-banner")
-                                .small()
-                                .ghost()
-                                .label("Remove")
-                                .on_click(move |_, _, _| h3.info.lock().set_banner("")),
-                        )
-                    })
-                    .when(info.banner_removed(), |c| {
-                        c.child(
-                            Button::new("banner-back")
-                                .small()
-                                .ghost()
-                                .label("Restore")
-                                .on_click(move |_, _, _| h4.info.lock().revert(&["banner"])),
-                        )
-                    }),
+                    .child(f(TAGLINE))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(Label::new("Icon").text_sm().font_weight(FontWeight::BOLD).text_color(muted).mr_2())
+                            .child(
+                                Button::new("icon-file")
+                                    .small()
+                                    .label("Load local file")
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        let paths = cx.prompt_for_paths(PathPromptOptions {
+                                            files: true,
+                                            directories: false,
+                                            multiple: false,
+                                            prompt: None,
+                                        });
+                                        let hub = v.hub.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            let Ok(Ok(Some(paths))) = paths.await else { return };
+                                            let Some(path) = paths.into_iter().next() else { return };
+                                            let result = std::fs::read(&path)
+                                                .map_err(|e| e.to_string())
+                                                .and_then(|b| lightspeed_logic::info::save_logo(&hub.ctx, &b));
+                                            let _ = this.update(cx, |v, cx| {
+                                                v.message = result.map_or_else(
+                                                    |e| format!("The icon couldn't be changed: {e}"),
+                                                    |_| "The icon is now in layout/logo.png".into(),
+                                                );
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    })),
+                            )
+                            .child(
+                                Button::new("icon-dl")
+                                    .small()
+                                    .label("Download from start.gg")
+                                    .disabled(!loaded)
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.logo(cx, |hub| {
+                                            let url = hub
+                                                .manager
+                                                .as_ref()
+                                                .and_then(|m| m.provider()?.get_icon_url())
+                                                .ok_or("the tournament has no icon")?;
+                                            lightspeed_logic::info::download_logo(&hub.ctx, &url)
+                                        })
+                                    })),
+                            )
+                            .child(
+                                Button::new("icon-default")
+                                    .small()
+                                    .label("Default icon")
+                                    .on_click(cx.listener(|v, _, _, cx| v.logo(cx, |hub| lightspeed_logic::info::default_logo(&hub.ctx)))),
+                            )
+                            .child(Label::new(self.message.clone()).text_xs().text_color(cx.theme().muted_foreground)),
+                    ),
             )
             .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(Label::new("Icon").text_sm().w(px(140.)))
-                    .child(
-                        Button::new("icon-file")
-                            .small()
-                            .label("Load local file")
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                let paths = cx.prompt_for_paths(PathPromptOptions {
-                                    files: true,
-                                    directories: false,
-                                    multiple: false,
-                                    prompt: None,
-                                });
-                                let hub = v.hub.clone();
-                                cx.spawn(async move |this, cx| {
-                                    let Ok(Ok(Some(paths))) = paths.await else { return };
-                                    let Some(path) = paths.into_iter().next() else { return };
-                                    let result = std::fs::read(&path)
-                                        .map_err(|e| e.to_string())
-                                        .and_then(|b| lightspeed_logic::info::save_logo(&hub.ctx, &b));
-                                    let _ = this.update(cx, |v, cx| {
-                                        v.message = result.map_or_else(
-                                            |e| format!("The icon couldn't be changed: {e}"),
-                                            |_| "The icon is now in layout/logo.png".into(),
-                                        );
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
-                            })),
-                    )
-                    .child(
-                        Button::new("icon-dl")
-                            .small()
-                            .ghost()
-                            .label("Download from start.gg")
-                            .disabled(!loaded)
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.logo(cx, |hub| {
-                                    let url = hub
-                                        .manager
-                                        .as_ref()
-                                        .and_then(|m| m.provider()?.get_icon_url())
-                                        .ok_or("the tournament has no icon")?;
-                                    lightspeed_logic::info::download_logo(&hub.ctx, &url)
-                                })
-                            })),
-                    )
-                    .child(
-                        Button::new("icon-default")
-                            .small()
-                            .ghost()
-                            .label("Default icon")
-                            .on_click(cx.listener(|v, _, _, cx| v.logo(cx, |hub| lightspeed_logic::info::default_logo(&hub.ctx)))),
-                    )
-                    .child(Label::new(self.message.clone()).text_xs().text_color(cx.theme().muted_foreground)),
+                ui::card("Details", "", cx)
+                    .child(row(f("startAt"), f("endAt")))
+                    .child(row(f("address"), f("cityState")))
+                    .child(row(f("locationType"), f("timezone")))
+                    .child(row(f("numEntrants"), f("numAttendees")))
+                    .child(f("shortLink")),
+            )
+            .child(ui::card("Social", "", cx).child(row(f("hashtag"), f("discord"))))
+            .child(
+                ui::card("Banner", "from the tournament, for layouts that show one", cx).child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Label::new(if banner.is_empty() { "No banner".into() } else { banner.clone() })
+                                .text_sm()
+                                .flex_1(),
+                        )
+                        .when(!banner.is_empty(), |c| {
+                            c.child(
+                                Button::new("no-banner")
+                                    .small()
+                                    .label("Remove")
+                                    .on_click(move |_, _, _| h3.info.lock().set_banner("")),
+                            )
+                        })
+                        .when(info.banner_removed(), |c| {
+                            c.child(
+                                Button::new("banner-back")
+                                    .small()
+                                    .label("Restore")
+                                    .on_click(move |_, _, _| h4.info.lock().revert(&["banner"])),
+                            )
+                        }),
+                ),
             )
     }
 }

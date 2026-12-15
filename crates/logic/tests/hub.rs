@@ -189,3 +189,26 @@ fn display_battle_and_commentary() {
     assert_eq!(state(&hub, "commentary.3.mergedName"), "LS | Caster");
     assert_eq!(call_path(&hub, "get_comms", json!({}), json!({})).0["3"]["name"], "Caster");
 }
+
+#[test]
+fn a_scoreboard_can_have_its_own_ruleset() {
+    let (_dir, ctx) = common::ctx();
+    let hub = Hub::new(ctx, None);
+    hub.add_scoreboard();
+    hub.add_scoreboard();
+    hub.edit_ruleset(0, |r| r.neutral = vec!["bf".into()]);
+    // Its own ruleset starts as a copy of the shared one, and edits stay on it
+    hub.set_own_ruleset(2, true);
+    hub.edit_ruleset(2, |r| r.neutral.push("fd".into()));
+    assert_eq!(hub.ruleset_for(2).neutral, ["bf", "fd"]);
+    assert_eq!(hub.ruleset_for(1).neutral, ["bf"]);
+    assert_eq!(state(&hub, "score.2.ruleset")["neutralStages"][1]["codename"], "fd");
+    // The shared one no longer reaches it
+    hub.edit_ruleset(0, |r| r.ban_count = 2);
+    assert_eq!((hub.ruleset_for(1).ban_count, hub.ruleset_for(2).ban_count), (2, 0));
+    assert_eq!(state(&hub, "score.ruleset")["neutralStages"].as_array().unwrap().len(), 1);
+    // Back to the shared one
+    hub.set_own_ruleset(2, false);
+    assert_eq!(hub.ruleset_for(2), hub.ruleset_for(0));
+    assert_eq!(state(&hub, "score.2.ruleset")["neutralStages"].as_array().unwrap().len(), 1);
+}

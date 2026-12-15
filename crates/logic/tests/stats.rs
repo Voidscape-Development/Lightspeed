@@ -249,3 +249,36 @@ fn player_media_and_preview() {
     assert_eq!(ctx.state.get("score.1.upset_factor"), Some(json!(6)));
     assert_eq!(hub.commentary_preview(&json!([["x"], null]))["teams"], json!([[], []]));
 }
+
+#[test]
+fn a_players_files_are_saved_where_they_are_looked_for() {
+    let (dir, ctx) = common::ctx();
+    let root = media::root(&ctx);
+    // An avatar is saved as the tag alone, then over the one there is
+    assert_eq!(media::new_avatar_path(&root, "HD", "Azure"), "./user_data/player_avatar/Azure.png");
+    let source = dir.path().join("photo.jpg");
+    image::RgbImage::new(2, 2).save(&source).unwrap();
+    media::save_png(&root, &source, "./user_data/player_avatar/HD Azure.png").unwrap();
+    assert_eq!(
+        media::find_avatar(&root, "HD", "Azure").unwrap(),
+        "./user_data/player_avatar/HD Azure.png"
+    );
+    assert_eq!(
+        media::new_avatar_path(&root, "HD", "Azure"),
+        "./user_data/player_avatar/HD Azure.png"
+    );
+    // It was converted, not just renamed
+    let saved = media::on_disk(&root, "./user_data/player_avatar/HD Azure.png");
+    assert_eq!(
+        image::ImageReader::open(saved).unwrap().with_guessed_format().unwrap().format(),
+        Some(image::ImageFormat::Png)
+    );
+    assert!(media::save_png(&root, &dir.path().join("missing.jpg"), "./user_data/player_avatar/X.png").is_err());
+
+    // Custom data goes in the folder there is, else one named after the tag
+    assert_eq!(media::custom_folder(&root, "Azure", "HD"), "./user_data/custom_player_export/Azure");
+    std::fs::create_dir_all(root.join("user_data/custom_player_export/AZURE")).unwrap();
+    std::fs::write(root.join("user_data/custom_player_export/AZURE/bio.txt"), "hi").unwrap();
+    assert_eq!(media::custom_folder(&root, "Azure", "HD"), "./user_data/custom_player_export/AZURE");
+    assert_eq!(media::custom_files(&root, "./user_data/custom_player_export/AZURE"), ["bio.txt"]);
+}

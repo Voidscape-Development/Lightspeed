@@ -157,3 +157,16 @@ fn estimate() {
     );
     assert!(q.export(&[], &Durations::new(), 1000.)["byName"]["main"][1]["eta"].is_null());
 }
+
+#[test]
+fn start_estimates_read_as_text() {
+    use lightspeed_logic::queue::eta_text;
+    assert_eq!(eta_text(None, None), "");
+    assert_eq!(eta_text(Some(1_700_000_000), Some(0)), "Now");
+    let text = eta_text(Some(1_700_000_000), Some(12));
+    // The clock time is the machine's local one
+    assert!(
+        text.starts_with("~12 min (") && text.ends_with(')') && text.len() == "~12 min (00:00)".len(),
+        "{text}"
+    );
+}
